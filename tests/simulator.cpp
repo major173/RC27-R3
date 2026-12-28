@@ -1,0 +1,97 @@
+#include "actuators.hpp"
+#include "test_support.hpp"
+
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
+
+namespace {
+using namespace r3;
+
+/// @brief 复用固件的通信、仲裁和三路 CAN 交接。仅传感器和总线提交结果由 PC 合成。
+class Simulator {
+public:
+    bool exchange(const UpToDownPacket& pkt, DownToUpPacket& reply) {
+        if (!m_inbox.accept(pkt, m_rig.in.now)) return false;
+        ++m_seq;
+        for (unsigned i = 0; i < 10; ++i)
+            tick(); // 主机 100 Hz，板端 1 kHz
+        reply = m_rig.ctrl.telemetry(m_rig.in, m_rig.out);
+        reply.tx_seq = m_seq;
+        return true;
+    }
+
+private:
+    void tick() {
+        auto& in = m_rig.in;
+        ++in.now;
+        in.rc.permit = m_seq > 3;
+        in.host = m_inbox.latest(in.now);
+        sample(in);
+
+        m_rig.out = m_rig.ctrl.periodic(in);
+        m_tx.publish(in, m_rig.out);
+        m_reach_rad_s = send(Bus::Reach).reach_rad_s;
+        m_launch_rpm = send(Bus::Launch).launch_rpm;
+        const auto drive = send(Bus::Chassis);
+        CHECK(drive.wheels == m_rig.out.wheels);
+        CHECK(m_tx.tx_ok() && m_tx.air(in.now) == m_rig.out.air);
+    }
+
+    Outputs send(Bus bus) {
+        const auto now = m_rig.in.now;
+        const auto cmd = m_tx.read(bus, now);
+        m_tx.finish(bus, cmd.seq, now, true);
+        return cmd.out;
+    }
+
+    void sample(Inputs& in) const {
+        auto& fb = in.sensors;
+        fb.tx_failed = !m_tx.tx_ok();
+        fb.launch_ms.fill(in.now);
+        fb.air.status_ms = fb.air.info_ms = in.now;
+        fb.air.actual = m_tx.air(in.now);
+
+        auto& limits = fb.limits;
+        if (m_reach_rad_s != 0) {
+            limits.inner = m_reach_rad_s > 0;
+            limits.outer = !limits.inner;
+        }
+        if (m_launch_rpm > 0 && !limits.gate_out) {
+            limits.gate_out = true;
+            limits.gate_home = false;
+            ++limits.out_count;
+            fb.travel_m = test::kSim.launch.end_m;
+        } else if (m_launch_rpm < 0 && !limits.gate_home) {
+            limits.gate_out = false;
+            limits.gate_home = true;
+            ++limits.home_count;
+            fb.travel_m = test::kSim.launch.home_m;
+        }
+    }
+
+    test::Rig m_rig;
+    host_comm::Inbox m_inbox;
+    Actuators m_tx{test::kSim};
+    std::uint32_t m_seq{};
+    float m_reach_rad_s{};
+    float m_launch_rpm{};
+};
+} // namespace
+
+int simulate() {
+#ifdef _WIN32
+    _setmode(_fileno(stdin), _O_BINARY);
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
+    Simulator sim;
+    host_comm::UpToDownPacket pkt;
+    host_comm::DownToUpPacket reply;
+    while (std::fread(&pkt, sizeof(pkt), 1, stdin) == 1) {
+        if (!sim.exchange(pkt, reply)) return 2;
+        if (std::fwrite(&reply, sizeof(reply), 1, stdout) != 1) return 3;
+        std::fflush(stdout);
+    }
+    return 0;
+}
