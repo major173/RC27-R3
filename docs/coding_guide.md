@@ -14,7 +14,7 @@
 | 任务在哪建、数据怎么传 | [任务和队列](../MODULE/rtos_resource_wrapper/README.md)、[任务间快照](../APP/robot/exchange.hpp) |
 | 看启动日志、找断言 | [版本号](../MODULE/build_info/README.md)、[定长字符串](../Algorithm/static_string/README.md)、[断言记录](../MODULE/asserter/README.md) |
 
-`APP` 管这台车的接法和动作。`BSP` 管外设，`MODULE` 放驱动和通用模块，`Algorithm` 放通用工具。后面几层不要反过来包含 `APP` 的头文件。比如换 CAN ID 就改设备对象，别在 VESC 驱动里写死“前轮是 1 号”。
+`APP` 管这台车的接法和动作。`BSP` 管外设，`MODULE` 放驱动和通用模块，`Algorithm` 放通用工具。后面几层不要反过来包含 `APP` 的头文件。比如换 CAN ID 就改设备对象，别在 C620 驱动里写死“前轮是 1 号”。
 
 这几层用 C++23，工程没有启用 C++ Modules。第三方库保留原来的写法。改外设要用 CubeMX 打开 [RC27-TR2.ioc](../RC27-TR2.ioc)，生成后一起检查配置文件和生成代码，别手改 `.ioc`。
 

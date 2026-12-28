@@ -1,4 +1,16 @@
-# 伸缩电机的速度环
+# 底盘和伸缩的速度环
+
+## 底盘三台 M3508
+
+先看 [robot_config.hpp](../../APP/robot/robot_config.hpp) 里的 `drive`。三台电机各用一个 `C6x0MotorWithPid<false>`，共用一套参数，各算各的电流和积分。调试时看 `robot::chassis_f_motor.m_speed_pid`，左、右轮把 `f` 换成 `l`、`r`。
+
+- `radius_m` 是轮子半径，`arm_m` 是车中心到轮心的距离。`max_wheel_rpm` 填轮端上限。`sign` 按前、左、右排列，每项只填 1 或 −1。
+- `kp` 用 mA/(rad/s)，`ki` 用 mA/rad。先让 `ki` 保持零，确认轮子转向和比例响应，再根据稳态误差考虑积分。`current_limit_ma` 是每台的限流值。20000 mA 是 C620 的协议满量程，实车要按负载和供电定。
+- [CAN1 任务](../../APP/tasks/can1_comm_task.cpp)把目标和反馈都换成电机输出轴方向的 rad/s，用同一次采样算电流。调试器里 PI 的 `ref()` 和 `measure()` 用 rad/s，[上位机](../../docs/protocol.md)看到的 `wheel_rpm` 用车体约定方向的 rpm。
+
+这些参数还没有实车标定。默认 `drive_enabled=false`，三轮都能收反馈。只打开开关、没填轮径、轮心距、轮速上限、比例增益或限流，编译时会报错。
+
+## 伸缩电机的速度环
 
 R3 的伸缩电机是 M2006，配 C610。[CAN2 任务](../../APP/tasks/can2_comm_task.cpp)里有一行很容易把参数看反。
 
@@ -8,7 +20,7 @@ const float current = pid.calculate(cmd.reach_fb_rad_s, target);
 
 **第一个数是实际速度，第二个数是目标速度。** 两个数都用输出轴 rad/s，返回值是给 C610 的电流，单位 mA。程序规定收回为正，进速度环前先把目标乘上 `sign`，和反馈方向对齐。
 
-## 这台车用了哪些参数
+### 伸缩用了哪些参数
 
 [`robot::reach_pid`](../../APP/robot/robot.hpp) 的名字是 `reach_speed`。任务启动时只配了下面两项。
 

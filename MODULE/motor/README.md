@@ -1,17 +1,25 @@
 # 六台电机和一个行程编码器
 
-查电机先看 [robot.hpp](../../APP/robot/robot.hpp)。这台车上有五路 VESC 和一个 C610。目录里还有 C620、MIT 和 IM6014 的代码，清点硬件时不用把这些也算进去。
+查电机先看 [robot.hpp](../../APP/robot/robot.hpp)。底盘三台 M3508 各配一个 C620，伸缩一台 M2006 配一个 C610，发射用两路 VESC。
 
 | 车上的位置 | 程序里的名字 | 反馈 ID | 在哪儿给目标 |
 | --- | --- | --- | --- |
-| 前轮、左轮、右轮 | `chassis_f_motor`、`chassis_l_motor`、`chassis_r_motor` | 扩展 `0x901`、`0x902`、`0x903` | [CAN1](../../APP/tasks/can1_comm_task.cpp)，轮子机械 rpm |
+| 前轮、左轮、右轮 | `chassis_f_motor`、`chassis_l_motor`、`chassis_r_motor` | 标准 `0x201`、`0x202`、`0x203` | [CAN1](../../APP/tasks/can1_comm_task.cpp)，按轮速误差算电流 mA |
 | 伸缩 M2006 | `reach_motor` | 标准 `0x201` | [CAN2](../../APP/tasks/can2_comm_task.cpp)，速度环算出电流 mA |
 | 发射 A、B | `launch_a_motor`、`launch_b_motor` | 扩展 `0x904`、`0x905` | [CAN3](../../APP/tasks/can3_comm_task.cpp)，共用一个机械转速目标 |
 | 发射行程 | `travel_encoder` | 标准 `0x003` | 只收反馈，不给它发命令 |
 
-## VESC 转速差了几十倍
+## 三台 M3508 共用一帧电流指令
 
-先看手里读的是电转速还是机械转速。比如底盘沿用旧 U8 的 21 极对和减速比 3，方向为正时，轮子每转一圈对应 63 个电周期。若 STATUS 里读到 6300 eRPM，代码里 `rpm()` 就是 100。换电机或传动后先核实[配置](../../APP/robot/config_types.hpp)。
+在 CAN1 上抓标准帧 `0x200`。每两个字节是一台 C620 的有符号电流指令，高字节在前。依次是前轮、左轮、右轮，最后两个字节固定为零。每台电调的反馈各走一个 ID，别把 CAN2 的 `0x201` 当成前轮。
+
+原装减速箱直接带轮子。C620 的转速反馈是转子 rpm，[驱动](c6x0.hpp)已按 `3591/187` 换成输出轴 rad/s。[主控采样](../../APP/robot/robot_io.cpp)再按安装方向换成轮端 rpm，传给上位机。比如转子是 3591 rpm，轮子就是 187 rpm，别再除一次减速比。
+
+[CAN1 任务](../../APP/tasks/can1_comm_task.cpp)用同一周期的目标轮速和实测轮速，分别算出三路电流。整车零速或停止时会清掉电流和积分。车还在走时，某个轮子目标为零，那个轮子的速度环仍工作。三台里有一台掉线，控制任务就撤掉整车输出。
+
+## 发射 VESC 的转速怎么换算
+
+CAN3 的发射电机沿用旧配置，7 极对、减速比 1。方向为正时，STATUS 回 700 eRPM，`rpm()` 读到的是 100。换电机或传动后先核实[配置](../../APP/robot/config_types.hpp)。
 
 [`VescMotor`](vesc_motor.hpp) 的 `set_rpm(rpm, brake_ma)` 只记目标，[总线任务](../../APP/tasks/can_comm.hpp)调用 `build_tx()` 才组帧。`enable()` 允许使用目标，`disable()` 会清掉转速和制动请求。下面是[实际编解码](vesc_protocol.hpp)的规则，ID 都是扩展帧，低 8 位放电调编号。
 
@@ -30,12 +38,12 @@ VESC 这里能读 `rpm()` 和 `current_a()`，STATUS 没有提供本车要的直
 
 [`set_reach()`](../../APP/tasks/can2_comm_task.cpp) 先把收回为正的目标乘 `sign`，再把同一周期采到的实际速度和目标速度交给 [`reach_pid`](../pid/README.md)。算出的电流写给 C610。目标为零时会 `disable()` 并重置 PID。目标电流无效时也会禁用电机，避免沿用上一次的值。
 
-[`C6x0Bus`](c6x0.hpp) 在一条 CAN 上只建一个。ID 1～4 共用标准帧 `0x200`，5～8 共用 `0x1FF`。只发登记了电机的组。组内没用的槽位填零，电机禁用后也会继续发这组零电流。**R3 只占了第一组的 ID 1，另外三个槽仍会被写零。**
+[`C6x0Bus`](c6x0.hpp) 在一条 CAN 上只建一个。ID 1～4 共用标准帧 `0x200`，5～8 共用 `0x1FF`。只发登记了电机的组。组内没用的槽位填零，电机禁用后也会继续发这组零电流。CAN1 用第一组的 ID 1～3，CAN2 只用第一组的 ID 1。
 
 | 驱动 | 普通 `C6x0Motor` 默认减速比 | 协议满量程 | 收到 8 字节反馈后 |
 | --- | --- | --- | --- |
 | C610 | 36 | 10000 mA 对应 10000 | `data[7]` 是错误码，`get_error_code()` 为零才算正常。温度没有更新 |
-| C620 | 19 | 20000 mA 对应 16384 | `data[6]` 是温度，错误码保持零。首帧记位置零点，同时更新速度、电流和温度 |
+| C620 | 通用默认值 19，R3 底盘启动时改为 3591/187 | 20000 mA 对应 16384 | `data[6]` 是温度，错误码保持零。首帧记位置零点，同时更新速度、电流和温度 |
 
 电调 ID 取 1～8，同一总线内不重复。`init(reduction_ratio, max_output_ma)` 可以覆盖默认减速比和电流上限，不会清掉已有位置和速度。R3 伸缩用的等效减速比是旧值 55.4248，换过传动就重测。
 
@@ -49,11 +57,11 @@ VESC 这里能读 `rpm()` 和 `current_a()`，STATUS 没有提供本车要的直
 
 电机在构造时登记到 [MotorManager](motor_manager.hpp)，没有注销接口。[调试任务](../../APP/tasks/debug_task.cpp)每 100 ms 左右统计一次，`MotorManager::get_count()` 查登记总数，`get_online_count()` 查在线数。编码器单独算。把对象放在调度器启动前就建好的地方。一次要读多台电机的反馈，参照 [`sample_mechanics()`](../../APP/robot/robot_io.cpp) 在短临界区里一起取。
 
-## 以后换驱动再看这段
+## 驱动里还有哪些用法
 
-### 在主板上给大疆电机加速度环或位置环
+### 大疆电机的单环和双环
 
-[`C6x0MotorWithPid<false>`](c6x0_motor_with_pid.hpp) 只提供速度环。`<true>` 还可以用位置环套速度环。每个周期选一种调用。
+[`C6x0MotorWithPid<false>`](c6x0_motor_with_pid.hpp) 只提供速度环。R3 底盘用它的 `m_speed_pid` 计算同一时刻采到的三路反馈。`<true>` 还可以用位置环套速度环。每个周期选一种调用。
 
 - `calculate_speed_and_output(target_speed_rad_s, current_feedforward_ma)` 直接给速度。
 - `calculate_pos_and_output(target_pos_rad, speed_feedforward_rad_s, current_feedforward_ma)` 给累计位置。位置环输出和速度前馈相加，再按位置 PID 的 `max_out` 限速。两种前馈都可省略。

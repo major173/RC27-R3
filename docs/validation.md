@@ -50,6 +50,8 @@ cmake --build --preset Release --parallel 8
 | 现象 | 在 Watched Data 里展开 |
 | --- | --- |
 | 看不出是哪个动作没过 | `robot::telemetry.data`，先看 `action_id`、`result`、`fault`，发射前看 `ready`，动作中看 `phase` |
+| 手转轮子，查接线顺序 | `robot::telemetry.data.wheel_rpm` 依次是前、左、右，`online` 的低三位对应同一顺序。三个 C620 都在线时 `(online & 0x07) == 0x07` |
+| 底盘跟不上给定轮速 | `robot::actuators.m_cmd` 里对照 `out.wheels` 和 `wheel_fb_rpm`。再看 `robot::chassis_f_motor.m_speed_pid` 的目标、反馈和电流，左、右轮把 `f` 换成 `l`、`r` |
 | 遥控、上位机到底谁在管 | `robot::auto_coordinator`，对照 `mode` 和 `flags` |
 | 发射或拍球走到一半 | `robot::launcher.m_phase`、`robot::ball_handler`，对照两门计数、`travel_m` 和 `gate_rpm` |
 | 报 `CanTx` | `robot::actuators` 的 `m_pending` 和 `m_failed` |
