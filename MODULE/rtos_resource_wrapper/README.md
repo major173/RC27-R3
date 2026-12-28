@@ -1,244 +1,52 @@
-# rtos_resource_wrapper
+# 任务在哪儿建，数据怎么传
 
-假设一个任务每隔 500 毫秒发出亮灯要求，另一个任务收到后保存占空比和亮灯时长，交给点灯代码执行。
-
-利用这个模块，可以创建两个任务，中间用一个最多存 4 条消息的队列传数据：
+在 [control_task.cpp](../../APP/tasks/control_task.cpp) 里，文件末尾这两行就把控制任务登记好了。
 
 ```cpp
-#include "rtos_task.hpp"
-#include "rtos_queue.hpp"
-#include <cstdint>
-
-struct LedCommand {
-    uint8_t duty;
-    uint16_t duration_ms;
-};
-
-// 以下对象都放在函数外，整个程序运行期间一直保留。
-rtos::Queue<LedCommand, 4> led_queue;
-uint8_t led_duty{};
-uint16_t led_duration_ms{};
-
-rtos::Task<"led_sender", [] {
-    while (true) {
-        bool queued = led_queue.put({50, 1000}, 0);
-        // queued 为 false 表示没放进去，这次命令没有送达。
-        (void)queued;
-        rtos::delay(rtos::ms_to_ticks(500));
-    }
-}, 1024, rtos::TaskPriority::Normal> sender_task;
-
-rtos::Task<"led_receiver", [] {
-    while (true) {
-        auto result = led_queue.get(rtos::wait_forever);
-        if (result) {
-            auto command = result.value();
-            led_duty = command.duty;
-            led_duration_ms = command.duration_ms;
-            // 在这里接入实际点灯代码。
-        }
-    }
-}, 1024, rtos::TaskPriority::Normal> receiver_task;
+RAM_D1_BSS(control_task)
+rtos::Task<"r3_control", kControl, 3072 * 4, rtos::TaskPriority::High> control_task;
 ```
 
-在 `freertos.c` 的 `MX_FREERTOS_Init()` 中创建资源，再启动系统调度。本项目已经有下面的调用，不需要再加一遍：
+在调试器里找 C++ 对象用 `control_task`，看 FreeRTOS 任务列表找 `r3_control`。`kControl` 是无捕获的 `void()` lambda。第三项按**字节**写，这里留了 12288 字节栈，放在 [D1](../../BSP/memory_map/README.md)。最后是优先级。
 
-```c
-#include "rtos_resource_init.h"
+## 为什么搜不到每个任务的创建代码
 
-// 放在 MX_FREERTOS_Init() 中，启动调度之前。
-rtos_resource_init();
-```
+任务、队列、流缓冲和订阅者都要在资源初始化前构造，通常放在函数外面。构造时先登记，等 [`MX_FREERTOS_Init()`](../../Core/Src/freertos.c) 调用 [`rtos_resource_init()`](rtos_resource_init.cpp)，才依次建队列、流缓冲和任务。设备怎么启动，去看每个任务自己的开头。
 
-任务、队列、字节缓冲区和订阅者要在这个调用之前创建。不要在任务运行后临时创建这些对象，也不要把它们放进一个很快返回的函数里。
+[`Task`](rtos_task.hpp) 默认栈 1024 字节，最少 512 字节，本工程要求 4 的倍数。默认优先级 `Normal`。常用优先级从低到高依次是 `Idle`、`Low`、`BelowNormal`、`Normal`、`AboveNormal`、`High`、`Realtime`。别把 `Isr` 当任务优先级用。
 
-### rtos::Task<Name, EntryFunction, StackBytes, Priority>
+想查资源有没有建成，看任务的 `handle()`，或查 `rtos::TaskManager`、`QueueManager`、`StreamBufferManager` 各自的 `get_count()`。订阅者内部的队列也会算进去。重复调用初始化不会重建已有资源，不要等系统跑起来才补登记。
 
-创建一个持续执行工作的任务。开头的 `sender_task` 和 `receiver_task` 就是两个任务。
+## 控制任务 1 ms 一次，为什么网口不用排五条队
 
-- `Task()`
-  - 名字放在第一项，例如 `"led_sender"`。
-  - 第二项按例子写 `[] { ... }`，里面放这个任务要执行的代码。
-  - 通常用 `while (true)` 持续执行，不要让任务函数直接返回。没事做时要等待消息或调用延时。
-  - 第三项是栈大小，单位为字节。默认 1024，至少 512，且必须是 4 的倍数。
-  - 第四项是优先级，默认 `rtos::TaskPriority::Normal`。
-- `TaskHandle_t handle() const`
-  - 需要调用其他 FreeRTOS 任务接口时，用它取出任务句柄。
-  - `rtos_resource_init()` 之前还没有真正创建任务，此时返回 `nullptr`。
+[网口任务](../../APP/tasks/host_comm_task.cpp) 每 5 ms 只取当时最新的车况。电脑只需要知道车现在在哪个阶段，积压一串旧状态反倒让它越看越慢。其他地方按要传的内容选。
 
-### rtos::TaskPriority
+| 要传的东西 | 工程里的做法 | 要留意什么 |
+| --- | --- | --- |
+| 最新一份回传或气控反馈 | [`robot::Snapshot<T>`](../../APP/robot/exchange.hpp) 的 `publish()`、`read()` | 一个写入者，临界区里复制整份数据。新值会覆盖旧值 |
+| 有先后顺序的命令 | [`rtos::Queue<T, N>`](rtos_queue.hpp)，例如 [485 的待发队列](../../BSP/rs485_bus/rs485_bus.hpp) | N 表示条数。类型要能默认构造、能按字节复制 |
+| UART 接到的一串字节 | [`rtos::StreamBuffer<N, TriggerLevel>`](rtos_stream_buffer.hpp) | N 表示字节数。一次读取可能只有半帧，交给[解析器](../frame_codec/README.md)拼 |
+| 同一条消息要让几个任务各读一次 | [`rtos::Publisher<T>` 和 `Subscriber<T, N>`](pub_sub.hpp) | 主题名和类型都要一致。每个订阅者有自己的队列 |
 
-选择任务优先级，从低到高可以用：
+**队列。** `put(item, timeout_ms)` 成功才算入队。`get()` 会拿走队首，`peek()` 只看，两者都返回 `std::optional<T>`。没拿到时先判断再取值。只有长度为 1 的队列支持 `overwrite()`，用新值顶掉旧值。
 
-- `Idle`、`Low`、`BelowNormal`、`Normal`、`AboveNormal`、`High`、`Realtime`
-  - 普通任务先选 `Normal`，确实需要更高优先级时再调整。
-  - `None` 和 `Isr` 不能用于创建任务。
+**字节流。** `send(bytes, timeout_ms)` 和 `receive_to(buf, timeout_ms)` 都返回实际字节数。只发进去一部分时，剩余字节要由调用方处理。`reset()` 清空旧数据，检查是否成功。容量至少为 `sizeof(configMESSAGE_BUFFER_LENGTH_TYPE)`。触发值范围 1～N，默认 1，控制积累多少字节才唤醒正在等的任务。需要阻塞等待时，给同一个流安排一个写入者、一个读取者。
 
-### rtos::Queue<T, QueueSize>
+**订阅。** `publish(message)` 不等待，满的队列会跳过，返回成功投递的订阅者数量。订阅者用 `receive(timeout_ms)` 取走自己的那一份。`topic_id()` 返回字符串视图，主题名用非空、一直有效且不会被改写的字符串。
 
-按放入顺序传递一条条数据。例子中的 `T` 是 `LedCommand`，`4` 表示最多暂存 4 条，不是 4 字节。
+## 等一个周期和等一条消息，单位不同
 
-- `Queue()`
-  - 例如 `rtos::Queue<LedCommand, 4> led_queue;`。
-  - 消息用整数、小数、普通数组组成的简单结构即可，不要直接放 `std::string` 等对象。
-- `bool put(const T& item_ref, uint32_t timeout_ms = 0)`
-  - 放入一条消息，队列保存一份副本。
-  - 第二项是最多等多少毫秒，默认 0，表示放不进去就立即返回。
-  - 放进去返回 `true`，队列满且等不到空位时返回 `false`。
-- `std::optional<T> get(uint32_t timeout_ms = 0)`
-  - 取走最早放入的一条消息。
-  - 先用 `if (result)` 判断是否收到，收到后用 `result.value()` 取出消息。
-  - 默认不等待；填 `rtos::wait_forever` 就一直等到收到。
-- `std::optional<T> peek(uint32_t timeout_ms = 0)`
-  - 查看最早的一条消息，但不拿走。判断和取值方式与 `get()` 一样。
-- `bool overwrite(const T& item_ref)`
-  - 只用于容量为 1 的队列，例如 `rtos::Queue<LedCommand, 1>`。
-  - 有旧消息就替换，没有就放进去。只关心最新值时可以用它。
+| 调用 | 单位和含义 |
+| --- | --- |
+| `rtos::now_tick()`、`rtos::now_ms()` | 分别读系统节拍、毫秒数。32 位计数会回绕，算间隔用无符号相减 |
+| `rtos::delay(n)` | 从现在起等 n 个 tick。等 5 ms 写 `rtos::delay(rtos::ms_to_ticks(5))` |
+| `rtos::delay_until(tick)` | 等到指定的绝对节拍。已经到点就返回。周期任务先记本轮开始时间，再加周期 |
+| 队列、订阅和流缓冲的超时 | **毫秒**，默认 0 立即返回。`rtos::wait_forever` 表示一直等 |
 
-在中断里使用队列时，等待时间必须是 0，中断优先级也要满足项目中 FreeRTOS 的调用要求。
+R3 的节拍频率是 1000 Hz，1 tick 恰好等于 1 ms。`ms_to_ticks()` 只做换算，不足一个节拍的部分会舍去，永久等待值转为 `portMAX_DELAY`。中断里超时只能填 0，优先级还要符合 FreeRTOS 的 FromISR 限制。
 
-### rtos::StreamBuffer<BufferSize, TriggerLevel = 1>
+## 两个地方都要改同一份数据
 
-传递一串字节，例如把收到的串口数据留给任务读取。它不替你区分哪几个字节属于同一条消息。
+读一组要同时更新的数，可以像 [robot_io.cpp](../../APP/robot/robot_io.cpp) 一样，在小作用域里建 `const rtos::CriticalSection guard;`。[这个对象](rtos_utility.hpp)会按任务或中断环境进入临界区，支持嵌套，提前返回也会恢复原来的中断状态。任务里等调度器启动后再用。临界区里别等消息、延时或做耗时计算。
 
-```cpp
-#include "rtos_stream_buffer.hpp"
-#include <array>
-
-rtos::StreamBuffer<256> rx_bytes; // 放在函数外，资源初始化之前创建
-
-void stream_example() { // 资源初始化之后，在任务中调用
-    std::array<uint8_t, 3> input{0x01, 0x32, 0x00};
-    auto sent = rx_bytes.send(input, 0);
-    std::array<uint8_t, 16> output{};
-    auto received = rx_bytes.receive_to(output, 0);
-    // 只有 output 的前 received 个字节是本次取出的数据。
-    (void)sent;
-}
-```
-
-- `StreamBuffer()`
-  - 第一项是最多存多少字节，例如 256。容量至少要达到项目的 `sizeof(configMESSAGE_BUFFER_LENGTH_TYPE)`。
-  - 第二项是等到多少字节时唤醒等待接收的任务，默认 1，范围为 1 到容量。
-- `size_t send(std::span<const uint8_t> data, uint32_t timeout_ms = 0)`
-  - 把字节放进去，返回实际放入的字节数，可能只放进去一部分。
-  - 原始数组加长度时，可以传 `std::span<const uint8_t>{buffer, length}`。
-  - 没放进去的剩余部分需要自己决定重试还是丢弃。
-- `size_t receive_to(std::span<uint8_t> output_buffer, uint32_t timeout_ms = 0)`
-  - 把已收到的字节取出来，写进给定数组。
-  - 返回实际取出多少字节，不保证填满数组。
-  - 原始数组加容量时，可以传 `std::span<uint8_t>{buffer, capacity}`。
-
-等待时间单位是毫秒，0 表示立即返回，`rtos::wait_forever` 表示一直等。中断里只能填 0。使用非零等待时间时，同一个缓冲区只安排一个发送者和一个接收者，不要混入其他收发调用。
-
-### rtos::Publisher<T> / rtos::Subscriber<T, QueueSize>
-
-同一份消息要交给多个接收者时，按主题发送。主题就是双方约好的名字，数据类型和主题名都相同才能收到。
-
-```cpp
-#include "pub_sub.hpp"
-
-// 使用开头定义的 LedCommand，以下对象放在函数外。
-rtos::Publisher<LedCommand> publisher{"led"};
-rtos::Subscriber<LedCommand, 4> display_subscriber{"led"};
-rtos::Subscriber<LedCommand, 4> record_subscriber{"led"};
-
-void publish_example() { // 资源初始化后，在任务里调用
-    auto delivered = publisher.publish({50, 1000}); // 两边都没满时返回 2
-    auto result = display_subscriber.receive();
-    if (result) {
-        auto command = result.value(); // command.duty 为 50
-        (void)command;
-    }
-    // record_subscriber 里还有它自己收到的那一份，不会被上面的读取拿走。
-    (void)delivered;
-}
-```
-
-- `Publisher(std::string_view topic_id)`
-  - 创建发送者，例如 `publisher{"led"}`。主题名不能为空，优先直接用字符串常量。
-- `std::size_t Publisher::publish(const T& message) const`
-  - 向相同类型、相同主题的所有接收者各放入一份消息。
-  - 不等待，返回实际送达几个接收者。某个接收者队列满时跳过它。
-- `Subscriber(std::string_view topic_id)`
-  - 创建接收者，例如 `Subscriber<LedCommand, 4>{"led"}`，每个接收者最多存 4 条。
-  - 接收者要在资源初始化之前创建，并一直保留。
-- `std::optional<T> Subscriber::receive(uint32_t timeout_ms = 0)`
-  - 取走自己收到的一条消息，先判断成功，再用 `result.value()` 取出。
-  - 等待时间用法与队列的 `get()` 一样。
-- `std::string_view topic_id() const`
-  - 查看发送者或接收者使用的主题名。
-
-不要用很快就会销毁或改写的字符数组当主题名。消息内容与队列一样，使用能直接复制的简单数据。
-
-### AtomicLock
-
-轻量原子锁，没有长时间阻塞获取的功能。只想试一下能不能开始操作，忙就下次再试时，可以用它。
-
-```cpp
-#include "atomic_lock.hpp"
-
-AtomicLock lock; // 多次调用使用同一个锁
-void try_update() {
-    if (!lock.try_acquire()) return;
-    // 在这里完成需要保护的短操作。
-    lock.release();
-}
-```
-
-- `bool try_acquire() noexcept`
-  - 只尝试一次获取锁，不等待；成功返回 true。
-- `void release() noexcept`
-  - 当前操作结束后释放锁。只有成功获取锁的一方才能释放。
-  - 获取成功后，中途返回也必须先释放。
-- `bool is_locked() const noexcept`
-  - 只查看现在是否有人占用，不能代替 `try_acquire()`。
-
-### 延时和时间
-
-包含 `rtos_task.hpp` 可用延时函数，包含 `rtos_utility.hpp` 可用时间查询、毫秒转换和 `rtos::CriticalSection`。
-
-`CriticalSection` 在构造时进入临界区，离开作用域时自动退出，包括提前 `return` 的路径：
-
-```cpp
-{
-    const rtos::CriticalSection critical_section;
-    // 在这里短暂访问共享状态。
-}
-```
-
-它通过 IPSR 判断真正的中断上下文，选择任务或 ISR 版本的 FreeRTOS 临界区 API；支持嵌套，ISR 退出时恢复原中断掩码。不要在作用域内阻塞或延时。任务中应在调度器启动后使用，中断优先级须满足 FreeRTOS API 的调用要求。
-
-- `void rtos::delay(uint32_t ticks)`
-  - 当前任务等指定的系统节拍数。这里不是毫秒。
-  - 要等 500 毫秒，写 `rtos::delay(rtos::ms_to_ticks(500));`。
-- `void rtos::delay_until(uint32_t ticks)`
-  - 等到指定的绝对节拍时间，已经到时就直接返回。
-  - 例如先记 `auto next = rtos::now_tick() + rtos::ms_to_ticks(10);`，做完工作后调用 `rtos::delay_until(next);`。
-- `constexpr TickType_t rtos::ms_to_ticks(uint32_t timeout_ms) noexcept`
-  - 把毫秒数换成系统节拍数。例如 `rtos::ms_to_ticks(500)` 得到 500 毫秒对应的节拍数，可以交给 `delay()` 使用。
-  - 它只换算数值，不会让任务等待。参数是常量时，也能用来定义 `constexpr` 常量。
-  - 传 0 得到 0；普通毫秒数按项目的节拍频率换算，不足一个节拍的部分会舍去。
-  - 传 `rtos::wait_forever` 得到 FreeRTOS 的 `portMAX_DELAY`。这是给支持永久等待的接口用的，不要把它当作普通延时。
-  - 队列和字节缓冲区的等待参数本来就填毫秒，内部会做这一步转换，调用时不用再换算。
-  - 这个函数原来叫 `timeout_ms_to_ticks()`，已有代码需要改用新名字。
-- `std::uint32_t rtos::now_tick() noexcept`
-  - 读取当前系统节拍数。任务和可调用 FreeRTOS API 的中断均可使用，内部选择对应的读取接口。
-- `uint32_t rtos::now_ms() noexcept`
-  - 通过 `now_tick()` 读取当前系统运行时间，单位毫秒。计数溢出后会从 0 重新开始。
-- `rtos::wait_forever`
-  - 队列、订阅接收、字节缓冲区的超时参数填它，表示一直等。
-  - 不能把它当毫秒数传给 `rtos::delay()`。
-
-### 资源初始化
-
-- `void rtos_resource_init(void)`
-  - 在所有资源对象声明完成后、系统调度启动前调用。
-  - 先准备队列和字节缓冲区，再创建任务。重复调用不会再次创建。
-  - 不要在它执行后再添加任务、队列、字节缓冲区或订阅者。
-- `static size_t rtos::TaskManager::get_count()`
-  - 查看实际创建成功的任务数量。
-- `static size_t rtos::QueueManager::get_count()`
-  - 查看实际创建成功的队列数量，包含订阅者内部使用的队列。
-- `static size_t rtos::StreamBufferManager::get_count()`
-  - 查看实际创建成功的字节缓冲区数量。
+如果拿不到锁可以下次再试，参考 [CAN 发送](../../BSP/can_bus/can_bus.hpp)用 [`AtomicLock`](atomic_lock.hpp)。`try_acquire()` 成功才可以操作，所有退出路径都要 `release()`。`is_locked()` 只告诉你看它的那一刻忙不忙。

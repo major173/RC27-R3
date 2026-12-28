@@ -1,284 +1,80 @@
-# motor
+# 六台电机和一个行程编码器
 
-假设我们要控制 CAN1 上的 1 号 C620 电调：每次给它一个电流目标，同时读取速度和位置。C610 和 C620 都用 `C6x0Motor`，构造时用 `C6x0Model` 区分型号。
+查电机先看 [robot.hpp](../../APP/robot/robot.hpp)。这台车上有五路 VESC 和一个 C610。目录里还有 C620、MIT 和 IM6014 的代码，清点硬件时不用把这些也算进去。
 
-电流单位为 mA。例如 `1000` 表示 1 A，负数表示反方向。这里直接控制电流，不会自动保持某个转速；需要稳速时，可以让 [PID](../pid/README.md) 计算电流目标，或使用 `C6x0MotorWithPid`。
+| 车上的位置 | 程序里的名字 | 反馈 ID | 在哪儿给目标 |
+| --- | --- | --- | --- |
+| 前轮、左轮、右轮 | `chassis_f_motor`、`chassis_l_motor`、`chassis_r_motor` | 扩展 `0x901`、`0x902`、`0x903` | [CAN1](../../APP/tasks/can1_comm_task.cpp)，轮子机械 rpm |
+| 伸缩 M2006 | `reach_motor` | 标准 `0x201` | [CAN2](../../APP/tasks/can2_comm_task.cpp)，速度环算出电流 mA |
+| 发射 A、B | `launch_a_motor`、`launch_b_motor` | 扩展 `0x904`、`0x905` | [CAN3](../../APP/tasks/can3_comm_task.cpp)，共用一个机械转速目标 |
+| 发射行程 | `travel_encoder` | 标准 `0x003` | 只收反馈，不给它发命令 |
 
-```cpp
-#include "c6x0.hpp"
-#include "fdcan.h"
+## VESC 转速差了几十倍
 
-// 放在函数外，整个程序运行期间保留。
-CanBus motor_bus{hfdcan1};
-C6x0Bus c6x0{motor_bus};
-C6x0Motor motor1{c6x0, C6x0Model::C620, 1}; // 1 是电调上设置的编号
+先看手里读的是电转速还是机械转速。比如底盘沿用旧 U8 的 21 极对和减速比 3，方向为正时，轮子每转一圈对应 63 个电周期。若 STATUS 里读到 6300 eRPM，代码里 `rpm()` 就是 100。换电机或传动后先核实[配置](../../APP/robot/config_types.hpp)。
 
-// MX_FDCAN1_Init() 完成后、控制任务开始工作前调用一次。
-bool init_motor() {
-    motor1.init(19.0f, 5000.0f); // 减速比 19，电流最多 ±5000 mA
-    if (!motor_bus.init()) return false;
-    motor1.enable();
-    return true;
-}
+[`VescMotor`](vesc_motor.hpp) 的 `set_rpm(rpm, brake_ma)` 只记目标，[总线任务](../../APP/tasks/can_comm.hpp)调用 `build_tx()` 才组帧。`enable()` 允许使用目标，`disable()` 会清掉转速和制动请求。下面是[实际编解码](vesc_protocol.hpp)的规则，ID 都是扩展帧，低 8 位放电调编号。
 
-// 在同一个控制任务中周期调用。
-bool update_motor(float current_ma) {
-    if (!motor1.set_output_command({.current_ma = current_ma})) return false;
-    bool submitted = motor_bus.periodic(); // 把本周期目标交给 CAN 发送
-    float speed = motor1.get_current_speed(); // 输出端速度，rad/s
-    (void)speed; // 在这里接入自己的反馈处理
-    return submitted;
-}
-```
+| 抓到的 ID | 字节里装的是什么 |
+| --- | --- |
+| `0x900 + id` | STATUS 要开周期上报。前 4 字节是有符号大端 eRPM，接着 2 字节是有符号大端电流，乘 0.1 得 A |
+| `0x300 + id` | 前 4 字节发有符号大端电转速，等于目标机械 rpm × 极对数 × 减速比 × 方向 |
+| `0x200 + id` | 目标为零并明确给了有效制动电流，前 4 字节发 mA |
+| `0x100 + id` | 零电流。关使能、未请求制动的零速、无效转速都会落到这里 |
 
-先调用并检查 `init_motor()`，再在控制任务里周期调用 `update_motor(1000.0f)`。周期由应用决定，例如每 1 毫秒调用一次。总线接收配置见 [CanBus](../../BSP/can_bus/README.md)。
+驱动只编码绝对值 1～1000000 的 eRPM，制动电流编码范围 1～70000 mA。这里只讲报文能表示什么，实际限值按电调、供电和机构另定。**零电流时机构还可能继续滑。** 默认固件里整条总线的发送任务都关了，连零电流帧也不会循环发。
 
-如果项目里已经创建了 CAN1 的总线和 `C6x0Bus`，直接使用已有对象，不要给同一个 CAN 外设再创建一套。以上是接入写法，不是给现有 `robot` 配置重复添加设备。
+VESC 这里能读 `rpm()` 和 `current_a()`，STATUS 没有提供本车要的直线位置。发射走了多远要读 [`travel_encoder.sensor().travel_m`](../encoder/travel_encoder.hpp)。它把标准帧 `data[3..6]` 当作小端无符号数。两个电调都在线、行程却不动时，按[发射调试](../../docs/shooting.md)单查编码器和门信号。
 
-### C6x0Bus
+## 伸缩为什么发的是电流
 
-管理同一条 CAN 上的 C610 和 C620，控制 1～8 号电机。每周期只发送已注册电机所在的控制组：`0x200` 对应 1～4 号，`0x1FF` 对应 5～8 号；没有注册电机的整组不组帧、不发送。组内未绑定槽位填 0。
+[`set_reach()`](../../APP/tasks/can2_comm_task.cpp) 先把收回为正的目标乘 `sign`，再把同一周期采到的实际速度和目标速度交给 [`reach_pid`](../pid/README.md)。算出的电流写给 C610。目标为零时会 `disable()` 并重置 PID。目标电流无效时也会禁用电机，避免沿用上一次的值。
 
-是否发送由电机注册情况决定，已禁用电机或全部目标电流为 0 时仍发送该组零电流帧，确保停止命令持续下发。
+[`C6x0Bus`](c6x0.hpp) 在一条 CAN 上只建一个。ID 1～4 共用标准帧 `0x200`，5～8 共用 `0x1FF`。只发登记了电机的组。组内没用的槽位填零，电机禁用后也会继续发这组零电流。**R3 只占了第一组的 ID 1，另外三个槽仍会被写零。**
 
-CAN 接收中断中的 `on_rx()` 通过移位和按位或直接解析 8 字节反馈：编码器为大端 uint16，速度和电流为大端 int16，最后两字节按型号解释为温度或错误码。接收不经过 FrameCodec，电机属性仍在中断中更新；控制帧发送继续使用 FrameCodec。
+| 驱动 | 普通 `C6x0Motor` 默认减速比 | 协议满量程 | 收到 8 字节反馈后 |
+| --- | --- | --- | --- |
+| C610 | 36 | 10000 mA 对应 10000 | `data[7]` 是错误码，`get_error_code()` 为零才算正常。温度没有更新 |
+| C620 | 19 | 20000 mA 对应 16384 | `data[6]` 是温度，错误码保持零。首帧记位置零点，同时更新速度、电流和温度 |
 
-- `explicit C6x0Bus(CanBus& bus)`
-  - 传入电调所在的 CAN 总线，例如 `C6x0Bus c6x0{motor_bus};`。
-  - 同一条总线只创建一个 `C6x0Bus`。
-  - 构造时自动登记到总线，不用手动注册，也不在这里启动硬件。
+电调 ID 取 1～8，同一总线内不重复。`init(reduction_ratio, max_output_ma)` 可以覆盖默认减速比和电流上限，不会清掉已有位置和速度。R3 伸缩用的等效减速比是旧值 55.4248，换过传动就重测。
 
-平时不用调用它的组帧和接收方法。每个控制周期先更新所有电机目标，再调用一次 `motor_bus.periodic()` 即可。
+`set_output_command({.current_ma = current})` 保存限幅后的电流。传入 NaN 或无穷大时返回 `false`，原目标还在。C610 和 C620 的编码器、速度、电流按大端解，力矩根据名义系数估算，没有补偿摩擦和效率。
 
-### C6x0Motor
+## 在线、使能和真的转起来
 
-代表一台 C610 或 C620。用它设置目标、允许输出、读取反馈。
+[`MotorBase`](motor_base.hpp) 里的 `is_online()` 只看最近有效反馈是否还不到 100 ms。`get_last_feedback_ms()` 是 `0xFFFFFFFF` 表示从没收到。独立行程编码器另用 40 ms。`is_enabled()` 只表示软件放行，转没转还要看实际速度。
 
-- `C6x0Motor(C6x0Bus& bus, C6x0Model model, uint8_t motor_id)`
-  - `model` 填 `C6x0Model::C610` 或 `C6x0Model::C620`。
-  - `motor_id` 是电调拨码，范围 1～8，同一个 `C6x0Bus` 下不能重复。
-  - 创建后默认不允许输出，需要调用 `enable()`。
-  - C620 默认减速比 19、电流上限 20000 mA；C610 默认减速比 36、电流上限 10000 mA。
-- `void init(float reduction_ratio, float max_output_ma)`
-  - 第一项是减速比，必须大于 0。
-  - 第二项是电流上限，单位 mA，不能超过该型号的协议满量程。
-  - 更新配置，不清空已经收到的位置和速度。
-- `void enable() noexcept` / `void disable() noexcept`
-  - `disable()` 把目标电流清成 0。之后仍要继续调用 `periodic()`，把零电流发给电调。
-- `bool set_output_command(const OutputCommand& command) noexcept`
-  - 保存目标电流，例如 `motor1.set_output_command({.current_ma = 1000.0f});`。
-  - 传入 NaN、无穷大时返回 `false`，保留原来的目标。这里只保存目标，不会立即发送。
-- `uint8_t get_error_code() const noexcept`
-  - C610 返回第 8 字节。0 表示无异常。C620 保持 0。
+`get_current_speed()` 用输出轴 rad/s。有位置反馈的驱动还可以看 `get_current_single_pos()`、`get_current_sum_pos()`，单位 rad。带 `raw` 的位置、速度看转子侧。`get_current_torque()` 和 `get_current_temperature()` 是否有意义取决于具体驱动。
 
-电流按型号换算：
+电机在构造时登记到 [MotorManager](motor_manager.hpp)，没有注销接口。[调试任务](../../APP/tasks/debug_task.cpp)每 100 ms 左右统计一次，`MotorManager::get_count()` 查登记总数，`get_online_count()` 查在线数。编码器单独算。把对象放在调度器启动前就建好的地方。一次要读多台电机的反馈，参照 [`sample_mechanics()`](../../APP/robot/robot_io.cpp) 在短临界区里一起取。
 
-- C620：`current_ma * 16384 / 20000`。1000 mA 的协议值是 819。
-- C610：`current_ma * 10000 / 10000`。1000 mA 的协议值是 1000。
+## 以后换驱动再看这段
 
-C620 把第 7 字节当作温度。C610 不更新温度。两者都把电流反馈换算为输出轴名义力矩，单位 N·m；不补偿减速器效率和摩擦。C620 的第一帧反馈只记录位置零点，仍更新速度、电流和温度。
+### 在主板上给大疆电机加速度环或位置环
 
-### C6x0Motor::OutputCommand
+[`C6x0MotorWithPid<false>`](c6x0_motor_with_pid.hpp) 只提供速度环。`<true>` 还可以用位置环套速度环。每个周期选一种调用。
 
-- `float current_ma{0}`
-  - 目标电流，单位 mA。正负方向由电机接线和安装方向决定。
+- `calculate_speed_and_output(target_speed_rad_s, current_feedforward_ma)` 直接给速度。
+- `calculate_pos_and_output(target_pos_rad, speed_feedforward_rad_s, current_feedforward_ma)` 给累计位置。位置环输出和速度前馈相加，再按位置 PID 的 `max_out` 限速。两种前馈都可省略。
 
-### C6x0MotorWithPid
+两种调用共用速度环，切换时不会自动清历史。`reset_pid()` 清积分、采样和计时，不改已经存下的电流命令。需要停机用 `disable()`。未使能、掉线或目标无效时清零并重置，重置后第一次计算先记时间，输出零。
 
-`C6x0Motor` 的子类，自带速度环。模板参数为 `true` 时还支持位置速度双环，可以通过不同接口选择本周期的控制方式。
+### 用 C610 或 C620 算 MIT 力矩
 
-```cpp
-inline C6x0Bus can3_c6x0{can3_bus};
-inline C6x0MotorWithPid<true> m3508{can3_c6x0, C6x0Model::C620, "m3508", 1};
-inline C6x0MotorWithPid<false> m2006{can3_c6x0, C6x0Model::C610, "m2006", 2};
-```
-
-```cpp
-m3508.calculate_speed_and_output(1.0f); // 仅速度环，输出端目标速度为 1 rad/s
-m3508.calculate_pos_and_output(2.0f);   // 位置速度双环，输出端累计位置目标为 2 rad
-m2006.calculate_speed_and_output(1.0f); // <false> 仅支持速度环
-```
-
-每个控制周期选择一个接口调用。`calculate_pos_and_output(position_rad, speed_feedforward_rad_s)` 仅对 `<true>` 开放，速度前馈可省略，叠加位置环输出后受位置 PID 的 `max_out` 限制。仅速度控制不使用位置 PID 的限速值。
-
-电机未使能、离线或目标包含非有限值时，清零电流并重置 PID。`disable()` 同样重置 PID。重置后的首次计算仅建立采样基准，输出零电流。
-
-两个接口共用速度环，切换调用不会自动重置 PID。仅速度控制期间不更新位置 PID；需要清除积分、历史采样和计时基准时，由调用方显式调用 `reset_pid()`。该方法不修改当前电流命令；需要停机时使用 `disable()`。
-
-### C6x0MotorWithMit
-
-在主控执行 MIT 控制律，复用 C610/C620 的电流协议。位置和速度均是减速后输出轴的累计 rad、rad/s，力矩是 N·m：
+[`C6x0MotorWithMit`](c6x0_motor_with_mit.hpp) 在主控上算力矩，再转成电流。每周期调用 `calculate_mit_and_output()`，它只保存电流目标，使能和总线发送仍要由外面负责。
 
 ```text
-torque_nm = kp × (position_rad - 实际位置) + kd × (velocity_rad_s - 实际速度) + torque_ff_nm
-current_a = torque_nm / (等效转子力矩系数 × 当前减速比)
-current_ma = 1000 × current_a
+力矩 = kp × (目标位置 − 当前位置) + kd × (目标速度 − 当前速度) + torque_ff_nm
+电流 mA = 1000 × 力矩 / (转子力矩系数 × 当前减速比)
 ```
 
-`kp` 单位 N·m/rad，`kd` 单位 N·m·s/rad。3508 原装输出端名义系数为 0.30 N·m/A、减速比 3591/187；2006 为 0.18 N·m/A、减速比 36。等效转子系数等于原装输出端系数除以原装减速比。
+位置和速度用输出轴的 rad、rad/s，力矩用 N·m。`kp` 是刚度，`kd` 是阻尼。只设 `kd` 是阻尼，静止时不会保持某个位置。转子力矩系数按原装输出轴名义值除以原装减速比算。M3508 用 `0.30 / (3591/187)`，M2006 用 `0.18 / 36`。改减速比要在首次反馈前完成。
 
-```cpp
-#include "c6x0_motor_with_mit.hpp"
+### RS485 的 IM6014
 
-// 复用已有的总线管理器，并替换原来同 ID 的对象。
-C6x0MotorWithMit mit_motor{c6x0, C6x0Model::C620, 1};
-```
+[Im6014Motor](im6014.hpp) 是保留下来的另一套驱动。当前 RS485-1 给气控板用，没挂这台电机。以后要用，先为它安排合适的[总线](../../BSP/rs485_bus/README.md)。
 
-构造时采用上述原装减速比、默认不使能。需要自定义减速比或电流上限时，在首次反馈前调用继承的 `init(ratio, max_current_ma)`。以下为三个独立用法，每周期选择一个执行；位置、纯阻尼、纯力矩分别为：
-
-```cpp
-mit_motor.enable(); // 应用明确允许输出。
-
-mit_motor.calculate_mit_and_output({.position_rad = 1.0f, .kp = 0.5f, .kd = 0.05f});
-// 或：纯阻尼，阻碍运动；零速时不主动保持位置。
-mit_motor.calculate_mit_and_output({.kd = 0.05f});
-// 或：纯力矩，原装 3508 减速比下对应约 1000 mA。
-mit_motor.calculate_mit_and_output({.torque_ff_nm = 0.30f});
-```
-
-目标不变也要每周期重新计算。返回值仅表示电流目标被接受，CAN 发送仍由既有通信任务完成。调用方负责与反馈中断、发送任务同步；新类不增加在线判断、限幅、自动使能、状态机或命令缓存，保留基类已有行为。`disable()` 后仍持续发送零电流。
-
-### Im6014Motor
-
-控制通过 RS-485 通信的 IM6014 电机。下面以 0 号电机为例，给它输出端速度目标 `1 rad/s`，阻尼设为 `0.1`。
-
-```cpp
-#include "im6014.hpp"
-#include "rs485_bus.hpp"
-#include "usart.h"
-
-// 放在函数外，rtos_resource_init() 之前创建。串口名不要与其他实例重复。
-DMA_BUFFER_BSS(motor_uart) Rs485Bus::Port motor_uart{huart2, {}};
-Rs485Bus rs485{motor_uart};
-Im6014Motor im_motor{rs485, 0, 5.0f}; // ID 为 0，前馈力矩最多 ±5 Nm
-
-// 串口和 RTOS 资源准备好后，在通信任务开始时调用一次。
-bool init_im_motor() {
-    rs485.init();
-    if (motor_uart.start_receive_to_idle_dma() != HAL_OK) return false;
-    if (!im_motor.set_output_command({.speed_rad_s = 1.0f, .kd = 0.1f})) return false;
-    im_motor.enable();
-    return true;
-}
-
-// 由同一个通信任务周期调用。
-void update_im_motor() {
-    rs485.periodic();
-}
-```
-
-先检查 `init_im_motor()` 是否成功，再持续调用 `update_im_motor()`。运行中调用 `set_output_command()` 修改目标，总线轮询到该电机时会组帧发送，并在收到有效回复后更新反馈。
-
-UART 要配置硬件方向控制，TX DMA 用 NORMAL、RX DMA 用 CIRCULAR，收发回调按 [UART 接口](../../BSP/uart_port/uart_port.hpp) 接好。总线接入步骤见 [Rs485Bus](../../BSP/rs485_bus/README.md)。不要让其他功能同时使用这个串口。
-
-- `Im6014Motor(Rs485Bus& bus, uint8_t id, float max_output_nm) noexcept`
-  - 创建时配置电机并登记到总线，默认停机；总线须先于电机构造。
-  - 只提供这一种构造方式；需要调整减速比、初始模式等配置时，构造后调用 `init(const Config&)`，保持 ID 与构造时一致。
-  - 参数非法时保持未初始化、不登记；设备表满或总线已经 `init()` 时触发运行时断言。
-  - 电机 ID 由本类自行保存，同一条总线上的 IM6014 ID 不能重复，由调用方保证；注册后不要通过 `init()` 更改设备 ID。
-- `bool init(uint8_t id, float max_output_nm) noexcept`
-  - ID 范围 0～14，上限为非负数，单位 Nm。
-  - 成功返回 `true`，清空命令和反馈，设为停机模式。
-  - 参数非法返回 `false`，保留原状态。
-- `bool init(const Config& config) noexcept`
-  - 使用下面的完整配置重新初始化，ID 须与构造时一致，并检查返回值。
-  - 成功时清空命令和反馈，并应用配置中的模式。
-- `uint8_t id() const noexcept`
-  - 返回电机 ID。尚未成功配置时为 `0xFF`。
-- `void enable() noexcept`
-  - 请求工作模式，下一次轮询该电机时发送。
-- `void disable() noexcept`
-  - 请求停机并清空目标，下一次轮询该电机时发送停机命令。
-- `bool set_mode(Mode mode) noexcept`
-  - `Im6014Motor::Mode::Foc` 与 `enable()` 一样，`Mode::Stop` 与 `disable()` 一样。
-  - 支持的模式返回 `true`，其他值返回 `false`。
-- `Mode get_mode() const noexcept`
-  - 查看下一次打算发送的模式，不代表电机已经进入该模式。
-- `bool set_output_command(const OutputCommand& command) noexcept`
-  - 保存目标，例如开头的速度和阻尼命令，不改变使能状态，也不发送。
-  - 前馈力矩会限制在配置上限内。
-  - 非法数字、负的 kp/kd、超过协议能表示的范围时返回 `false`，保留旧命令。
-- `const OutputCommand& get_output_command() const noexcept`
-  - 查看当前保存的目标。
-- `bool build_tx(std::span<uint8_t> output, std::size_t& size) const noexcept`
-  - 把命令写进给定数组，至少留 20 字节。
-  - 成功返回 `true`，并把实际长度写进第二项；失败返回 `false`，长度为 0。
-  - 使用总线轮询时，由 `Rs485Bus::periodic()` 调用。
-- `void on_rx(std::span<const uint8_t> bytes)`
-  - 自己收发串口、不经过 Rs485Bus 时，把每次收到的原始字节传进来。
-  - 允许分多次传入，收齐且检查通过后更新反馈。使用总线时由总线调用，不要再重复传。
-- `void set_timeout_protection(bool enabled) noexcept`
-  - 设置电机自身的一秒超时保护位，默认开启。
-  - 修改后还要发送命令；它和主控的 `is_online()` 不是同一个状态。
-- `uint8_t get_feedback_mode() const noexcept`
-  - 查看电机回复中的实际模式。
-- `bool is_timeout() const noexcept`
-  - 查看电机回复的超时标志。
-- `float get_winding_temperature() const noexcept`
-  - 获取绕组温度，单位摄氏度。
-- `float get_voltage() const noexcept`
-  - 获取母线电压，单位 V。
-- `uint32_t get_error_flags() const noexcept`
-  - 获取电机反馈的故障标志，具体含义按电机手册查看。
-- `uint8_t get_warning_flags() const noexcept`
-  - 获取电机反馈的告警标志，具体含义按电机手册查看。
-
-### Im6014Motor::Config
-
-需要更改减速比、初始模式等选项时使用。下面都是默认值：
-
-- `uint8_t id{0}`
-  - 电机 ID，0～14。
-- `float max_output_nm{0}`
-  - 前馈力矩上限，单位 Nm。默认 0，也就是不允许非零前馈力矩；不是全部控制输出的总力矩上限。
-- `float reduction_ratio{38.0f / 3.0f}`
-  - 减速比，必须为正数。
-- `Mode mode{Mode::Stop}`
-  - 初始化后的模式，默认停机。需要允许输出时选 `Mode::Foc`。
-- `bool timeout_protection{true}`
-  - 是否开启电机自身的一秒超时保护。
-
-### Im6014Motor::OutputCommand
-
-命令里的位置、速度和力矩都按减速后的输出端填写，不用自己换算转子数值。未填写的项为 0。
-
-- `float position_rad{0}`
-  - 目标累计位置，单位 rad，和反馈使用同一个原点。
-- `float speed_rad_s{0}`
-  - 目标速度，单位 rad/s。
-- `float torque_nm{0}`
-  - 前馈力矩，单位 Nm，受 `max_output_nm` 限制。
-- `float kp{0}`
-  - 位置控制的刚度，单位 Nm/rad，必须非负。需要位置控制时设置。
-- `float kd{0}`
-  - 速度控制的阻尼，单位 Nm/(rad/s)，必须非负。例子通过它配合目标速度使用。
-
-### MotorBase：两种电机都能读取的反馈
-
-不需要自己创建 `MotorBase`。直接在 `motor1` 或 `im_motor` 上调用下面的方法。
-
-- `bool is_enabled() const noexcept`
-  - 查看软件是否允许输出，不代表电机已经转动。
-- `bool is_online() const noexcept`
-  - 在任务中调用。最近 100 毫秒内有有效反馈时返回 `true`，否则返回 `false`。
-  - 返回 `false` 不会自动停机，是否停止输出要自己处理。
-- `uint32_t get_last_feedback_ms() const noexcept`
-  - 最近有效反馈的毫秒时间。`0xFFFFFFFFU` 表示还没有有效反馈。
-- `float get_current_single_pos() const`
-  - 输出端单圈位置，单位 rad。
-- `float get_current_sum_pos() const`
-  - 输出端累计位置，单位 rad。
-- `float get_current_speed() const`
-  - 输出端速度，单位 rad/s。
-- `float get_current_torque() const`
-  - 输出端力矩反馈，单位 N·m。C610/C620 按电流和名义力矩系数估算，不是经过负载标定的实测轴端力矩。
-- `float get_current_temperature() const`
-  - 温度，单位摄氏度。IM6014 这里是驱动器温度。
-- `float get_raw_current_single_pos() const` / `float get_raw_current_sum_pos() const`
-  - 获取转子侧单圈位置和累计位置，单位 rad。
-- `float get_raw_current_speed() const`
-  - 获取转子侧速度，单位 rad/s。
-- `float get_raw_current_torque() const`
-  - IM6014 返回转子侧力矩，单位 Nm；`C6x0Motor` 返回协议里的原始电流反馈值。
-
-所有总线、协议设备和电机对象都要一直保留，不要临时创建后销毁。C620 型号的累计位置以首次反馈为起点；两次反馈间转子运动超过半圈时，累计圈数可能不准。反馈更新和控制访问不要在不同任务或中断里随意混用，需要由应用安排好同步。
+- 构造时传总线、ID 0～14 和前馈力矩上限 `max_output_nm`。非法配置不会登记，`id()` 为 `0xFF`。`init(Config)` 成功后清空旧命令和反馈，失败保留原状态。默认减速比 38/3，模式 Stop，设备一秒超时保护开启。
+- `set_output_command()` 接收输出轴的 `position_rad`、`speed_rad_s`、`torque_nm`、`kp` 和 `kd`。增益非负，只对前馈力矩做 `max_output_nm` 限幅。非法命令会保留旧目标，可用 `get_output_command()` 查。`enable()` 请求 Foc，`disable()` 请求 Stop 并清空命令，亦可用 `set_mode()`。
+- `build_tx()` 需要 20 字节，`on_rx()` 可分段接收。正常轮询时由总线调用。`get_mode()` 看准备发的模式，`get_feedback_mode()` 看设备回的模式。`set_timeout_protection()` 改设备端保护请求，发出后看 `is_timeout()`。再查 `get_voltage()`、`get_winding_temperature()`、`get_error_flags()` 和 `get_warning_flags()`。

@@ -1,17 +1,17 @@
-# build_info
+# 板上跑的是哪次提交
 
-根目录通过 `add_subdirectory(MODULE/build_info)` 和链接 `build_info` 接入模块。
-`update_build_info` 自定义目标在每次固件构建前读取 Git 信息，
-生成构建目录下的 `MODULE/build_info/git_info.h`，自动向固件目标的 C/C++ 源文件注入字符串宏 `GIT_INFO`。
+串口接 USART3，波特率选 115200。复位后，[启动任务](../../APP/tasks/initialization_task.cpp)会打印一行版本信息。下面拿仓库刚建好时的版本举例。
 
-```cpp
-printf("Firmware: %s\n", GIT_INFO);
-// Firmware: main@1234567
+```text
+R3  main@0cb606d  outputs=0x00
 ```
 
-- 字符串格式：`分支名@7位哈希`，如 `main@1234567`。
-- 存在暂存、未暂存或未跟踪的非忽略文件时，末尾追加 `*`，如 `main@1234567*`。
-- 分离 HEAD 时，分支名为 `detached`。
-- Git 不可用、命令超时或任一步信息提取失败时，统一回退为 `unknown`，不中断构建。
+`main` 是编译时的分支，`0cb606d` 是那次提交的前 7 位。和电脑上的 `git rev-parse --short=7 HEAD` 对一下。最后的 `outputs=0x00` 是这份固件允许哪些机构输出，和 Git 版本分开看。
 
-Git 信息不变时保留头文件时间戳，不会因此重新编译。宏只有被代码引用时才会成为固件内容。
+| 看到的字样 | 含义 |
+| --- | --- |
+| `main@0cb606d*` | 编译时还有没提交的内容，包括暂存、未暂存和没被忽略的新文件。只改文档也会有星号 |
+| `detached@0cb606d` | 当时直接检出了某次提交，没停在分支上 |
+| `unknown` | 例如从没有 `.git` 的压缩包编译，或 Git 不可用、读取超时。版本读不到仍可编译 |
+
+[模块的 CMake 文件](CMakeLists.txt)通过 `update_build_info` 在构建前运行[生成脚本](generate_git_info.cmake)，把 `GIT_INFO` 写入当前构建目录的 `MODULE/build_info/git_info.h`，再让 C/C++ 源文件都能用到这个宏。内容没变就不碰头文件时间戳。要改启动日志去改调用处，别手改生成文件。

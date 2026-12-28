@@ -1,62 +1,17 @@
-# asserter
+# 程序停在 Error_Handler，先看谁报的错
 
-假设我们需要检查电机编号是否在 `1～8` 内。编号不对就停止往下执行，并留下出错的位置，方便在调试器里查看。
+在 Ozone 的 Watched Data 里加 `Asserter::source`。`file` 和 `line` 指向出错的地方，`expression` 是当时没通过的条件。直接去那一行看，比从 HAL 里往回翻快。
 
-利用这个模块，可以这样写：
-
-```cpp
-#include "asserter.hpp"
-#include <cstdint>
-
-void select_motor(uint8_t id) {
-    RUNTIME_ASSERT(id >= 1 && id <= 8);
-    // 检查通过后，在这里使用 id。
-}
-
-void example() {
-    select_motor(3); // 通过检查
-    select_motor(9); // 开启检查时，记录出错位置并进入 Error_Handler()
-}
-```
-
-项目根目录 `CMakeLists.txt` 中的 `ENABLE_RUNTIME_ASSERT` 控制是否开启检查，目前设为 `ON`。改动后需要重新配置并编译。
-
-### RUNTIME_ASSERT(condition)
-
-检查一个条件。不需要创建对象，包含 `asserter.hpp` 后直接使用。
-
-- `RUNTIME_ASSERT(condition)`
-  - `condition` 填希望成立的条件，例如 `id >= 1 && id <= 8`。
-  - 开启检查时，条件为真就继续；为假就保存出错信息，并调用项目的 `Error_Handler()`。
-  - 关闭检查时，不会报告错误，但条件里的表达式仍会执行。
-  - 不能用它代替必须执行的参数检查。需要返回失败时，自己写 `if` 和 `return`。
-
-例如，无论是否开启运行时检查，都要求拒绝非法编号，可以这样写：
+例如[每条 CAN 任务](../../APP/tasks/can_comm.hpp)启动时都会执行这一句。
 
 ```cpp
-bool valid_motor(uint8_t id) {
-    if (id < 1 || id > 8) return false;
-    return true;
-}
+RUNTIME_ASSERT(bus.init());
 ```
 
-### Asserter
+如果看到 `expression` 是 `bus.init()`，接着确认哪条 CAN 在初始化、外设有没有启动、接收通知开没开。若两个字符串指针都是 `nullptr`、行号是 0，说明这里还没记到失败，其他代码也可能直接进了 `Error_Handler()`。
 
-保存最近一次检查失败的位置。平时用 `RUNTIME_ASSERT`，不需要自己创建这个类，也不用手动调用 `fail()`。
+[宏的实现](asserter.hpp)在条件失败时先把文件名、行号和条件存下来，再调用 `Error_Handler()`。包含 `asserter.hpp` 就能用，不用另建对象。
 
-- `static AssertionInfo source`
-  - 最近一次失败的信息，主要在调试器里查看。
-  - `Asserter::source.expression`：失败的条件文字，例如 `"id >= 1 && id <= 8"`。
-  - `Asserter::source.file`：出错文件名。
-  - `Asserter::source.line`：出错行号。
+[工程配置](../../CMakeLists.txt)里的 `ENABLE_RUNTIME_ASSERT` 默认开启。关掉以后要重新配置、编译。**即使关掉，条件表达式仍然会执行。** 上面的 `bus.init()` 还会跑，失败时却不再记录和停机。
 
-### AssertionInfo
-
-一条出错记录。
-
-- `const char* expression`
-  - 失败的条件文字。还没有记录时为 `nullptr`。
-- `const char* file`
-  - 出错文件名。还没有记录时为 `nullptr`。
-- `uint32_t line`
-  - 出错行号。还没有记录时为 0。
+断言留给初始化失败这类没法继续跑的情况。电机掉线、收到了坏包、投篮条件没齐，都有可能在正常使用中发生，要让调用方拿到错误并处理。

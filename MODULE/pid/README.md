@@ -1,220 +1,70 @@
-# pid
+# 伸缩电机的速度环
 
-假设我们要让电机保持 `10 rad/s`。每个控制周期读取实际速度，交给 PID 算出电流目标，再把电流交给电机驱动。
-
-这里先演示计算部分，不直接控制电机。参数只用于展示写法，接入实际电机时需要按设备调整。
+R3 的伸缩电机是 M2006，配 C610。[CAN2 任务](../../APP/tasks/can2_comm_task.cpp)里有一行很容易把参数看反。
 
 ```cpp
-#include "pid_controller.hpp"
-
-// 放在函数外，整个程序运行期间保留。
-PidController speed_pid{"motor1_speed", PidController::Config{
-    .kp = 100.0f,
-    .ki = 0.0f,
-    .kd = 0.0f,
-    .max_out = 5000.0f, // 本例把输出当成 mA，限制为 ±5000 mA
-    .dead_band = 0.01f,
-    .improvement = PidController::make_improvements({PidController::deadband_zero_output}),
-}};
-
-// 每个控制周期调用，measure_rad_s 传实际测得的输出端速度。
-float update_speed(float measure_rad_s) {
-    return speed_pid.calculate(measure_rad_s, 10.0f);
-}
+const float current = pid.calculate(cmd.reach_fb_rad_s, target);
 ```
 
-调用前需要先初始化 DWT 计时。本项目的 `robot::init()` 已经做了这一步；独立接入时，在硬件时钟设置好后、计算 PID 之前调用一次：
+**第一个数是实际速度，第二个数是目标速度。** 两个数都用输出轴 rad/s，返回值是给 C610 的电流，单位 mA。程序规定收回为正，进速度环前先把目标乘上 `sign`，和反馈方向对齐。
+
+## 这台车用了哪些参数
+
+[`robot::reach_pid`](../../APP/robot/robot.hpp) 的名字是 `reach_speed`。任务启动时只配了下面两项。
 
 ```cpp
-Dwt::instance().init(SystemCoreClock / 1'000'000U);
+robot::reach_pid.configure({.kp = cfg.kp, .max_out = cfg.current_limit_ma});
 ```
 
-在控制任务中持续调用 `update_speed()`，例如每 1 毫秒一次。第一次调用返回 0，从下一次开始计算。拿到返回值后，自己调用电机的 `set_output_command()` 和总线发送方法，接入方式见 [motor](../motor/README.md)。
+所以正常运行时，电流就是 `kp × (目标速度 − 实际速度)`，最后按 `current_limit_ma` 限幅。`kp` 的单位是 mA/(rad/s)。现在 `ki`、`kd` 都是 0，也没开附加选项。
 
-### PidController
+**电机没动时先查这几处。**
 
-根据当前测量值和目标值，计算一次控制输出。例子中的 `speed_pid` 只负责计算，不负责读传感器、定时调用或发送电流。
+- [实车配置](../../APP/robot/robot_config.hpp)默认没开 `reach_enabled`，`speed_rad_s`、`kp` 和 `current_limit_ma` 也都留着零。`max_out` 为零时再大的误差也算不出非零输出。
+- `target` 为零时，`set_reach()` 会禁用电机并调用 `pid.reset()`。下次非零目标的第一次计算只记时间和样本，返回零。第二次才开始出力。
+- 若速度反馈越走越偏，先停下来查方向和减速比。若 `output()` 已经顶在限幅上，继续加 `kp` 也不会有更大的电流命令。
+- 计时用 DWT，由 [initialization_task.cpp](../../APP/tasks/initialization_task.cpp) 在调度器启动后初始化。`dt()` 的单位是秒，计算时最小取 1 微秒。
 
-- `PidController()`
-  - 使用默认配置。默认参数和输出上限都是 0，需要配置后再使用。
-- `explicit PidController(const char* name)`
-  - 给控制器起名字，例如 `"motor1_speed"`。
-  - 最多保存 31 字节，不是 31 个汉字。
-- `explicit PidController(const Config& config)`
-  - 创建时传入配置，不指定名字。
-- `PidController(const char* name, const Config& config)`
-  - 像开头一样，一次给出名字和配置。
-- `float calculate(float measure, float ref, float feedforward = 0.0f)`
-  - 第一项填实际测量值，第二项填目标值，别填反。
-  - 两项要使用相同单位。例子里都用 rad/s。
-  - 第三项是本次绝对前馈补偿量，与控制输出同单位，每次调用单独传入；省略时为 0，不沿用上次前馈。
-  - 例如 `speed_pid.calculate(measure_rad_s, 10.0f, 200.0f)`，在反馈输出上叠加 200 mA；总输出仍参与滤波和 `max_out` 限幅。
-  - 死区内采用 `deadband_hold_output` 或 `deadband_zero_output` 时不应用本次前馈；采用 `deadband_zero_error` 时按零误差正常计算并叠加本次前馈。
-  - 返回本次输出，限制在 `-max_out～max_out`。输出按什么单位使用，由你的参数和后面的驱动接口决定。
-  - 创建、初始化或重置后的第一次调用返回 0。
-- `void configure(const Config& config)`
-  - 换一套完整配置，并清空之前的计算状态。
-  - 不要在另一个任务正调用 `calculate()` 时执行。
-- `void reset()`
-  - 清空计算状态，保留配置和已经记录的故障类型。
-  - 下一次 `calculate()` 又从 0 输出开始。
-- `void init()`
-  - 清空计算状态，并清除故障记录，配置保留。
-- `Config& config()` / `const Config& config() const`
-  - 查看或修改当前配置。
-  - 例如 `speed_pid.config().max_out.store(3000.0f);` 修改输出上限。
-  - 读取一个值时可以写 `speed_pid.config().kp.load()`。不能把整个配置直接复制给另一个变量。
-- `float output() const`
-  - 查看最近一次输出，不重新计算。
-- `float ref() const` / `float measure() const` / `float err() const`
-  - 分别查看最近一次目标、测量值和参与计算的误差，通常误差是目标减测量值；采用 `deadband_zero_error` 时，死区内的误差为 0，目标和测量值仍保留原值。
-- `float pout() const` / `float iout() const` / `float dout() const` / `float ffout() const`
-  - 分别查看比例、积分、微分和前馈各自的输出。需要排查或记录时再读。
-- `float dt() const`
-  - 查看最近两次计算的间隔，单位秒。
-- `uint16_t error_count() const` / `ErrorType error_type() const`
-  - 查看错误计数和故障类型，需要先开启下面的 `error_handle`。
-  - `PID_ERROR_NONE` 表示没有记录到故障，`MOTOR_BLOCKED` 表示记录了堵转判断。
-  - 它只报告状态，不会自动停机。
-- `const char* name() const`
-  - 查看控制器名字。
+## 查状态和改参数
 
-控制器需要保留各周期之间的计算状态，不要在每次更新函数里重新创建。
+[`PidController`](pid_controller.hpp) 可以用空构造、名字、配置或者名字加配置来创建。对象不能复制或移动。一个控制器只交给一个任务计算，别在另一个任务同时调用 `configure()`、`reset()` 或 `init()`。
 
-PID 计算、重置和状态读取由应用安排好调用顺序，不要在不同任务里同时操作同一个控制器的计算状态。运行时通过 `config().kp.store()`、`config().ki.store()` 和 `config().kd.store()` 分别更新增益，不会清空计算状态；三个值不是一次整体替换，不要假定计算时一定同时看到一整组新参数。
+| 调用 | 会改什么 |
+| --- | --- |
+| `calculate(measure, ref, feedforward)` | 用本次测量和目标算输出。第三项可省略，默认零，单位和输出相同 |
+| `configure(cfg)` | 逐项读入新参数，再调用 `init()` |
+| `init()` | 保留配置，清历史、计时、错误类型和计数 |
+| `reset()` | 清计算历史和计时，保留配置及错误记录 |
+| `config()` | 取得当前配置的引用。参数是原子字段，单项用 `load()`、`store()`，不要整份复制 |
 
-### PidController::Config
+看目标和实测用 `ref()`、`measure()`，看误差用 `err()`。想分辨哪一项在起作用，看 `pout()`、`iout()`、`dout()`、`ffout()` 和最终的 `output()`。这些读数不保证来自同一时刻，跨任务读一整组要自己同步。单独写多个参数也不能保证它们在同一个周期生效。
 
-先配置 `kp`、`ki`、`kd` 和 `max_out`，其他选项按需要再加。以下数值项都是 `std::atomic<float>`，创建时可以像开头一样直接填数；运行时用 `.store(值)` 修改、`.load()` 读取。不需要先学习这个类型的原理。
+## 要用积分、滤波或死区时再看
 
-- `kp`、`ki`、`kd`（默认均为 0）
-  - 比例、积分、微分参数，分别填写。
-- `max_out`（默认 0）
-  - 输出幅值上限。例子填 5000，输出最多为正负 5000。
-  - 不改默认值就没有非零输出。
-- `dead_band`（默认 0）
-  - 允许的误差范围，单位和测量值一样。需要启用下面三个死区策略之一；未选择策略时，即使阈值为正也不启用死区。
-  - 阈值为正且误差绝对值不超过它时执行所选策略；阈值非正时关闭死区，零误差也正常计算。
-- `integral_limit`（默认 0）
-  - 积分输出幅值上限。需要开启同名的选项才生效。
-- `coef_a`、`coef_b`（默认均为 0）
-  - 配合 `changing_integration_rate` 使用，`coef_a` 设正数，`coef_b` 设非负数，单位与误差相同。
-  - 在积分继续推大误差时，误差不超过 `coef_b` 仍正常累积；再大时减弱，超过两者之和时暂停累积。
-- `output_lpf_rc`、`derivative_lpf_rc`（默认均为 0）
-  - 分别设置输出、微分输出的平滑程度，单位秒，设为非负数。
-  - 分别配合 `output_filter`、`derivative_filter` 开启，数值越大平滑越强、响应越慢。
-- `improvement`（默认全部关闭）
-  - 选择下面的额外功能。不要直接填一个看不懂的整数，按下面的代码逐项开启。
+用 `PidController::make_improvements({...})` 组合选项，填到 `Config::improvement`。填了参数还得打开对应开关。积分和微分按秒计算，两个低通时间常数也用秒。
 
-声明配置时，用 `make_improvements()` 直接列出要启用的枚举，无需手动移位或按位或。支持 `constexpr` 初始化，传入空列表表示全部关闭：
+| 选项 | 作用 |
+| --- | --- |
+| `increment_of_out` | 增量式计算，沿用上一次未加前馈、未滤波、未限幅的反馈输出。关闭时用位置式 PID |
+| `trapezoid_integral` | 用相邻两次误差的均值积分 |
+| `changing_integration_rate` | 误差和累计积分同号时，误差绝对值从 `coef_b` 到 `coef_b + coef_a` 之间逐步减小积分增量，再大就不加。配置取 `coef_a > coef_b >= 0` |
+| `integral_limit` | 用同名参数约束累计积分输出，输出饱和时抑制继续同向累积 |
+| `derivative_on_measurement` | 根据测量值变化算微分，减小目标突变带来的冲击 |
+| `derivative_filter`、`output_filter` | 分别配 `derivative_lpf_rc`、`output_lpf_rc`，给微分项或最终输出做低通 |
+| `error_handle` | 根据上一轮输出和相对误差累计堵转计数，超过 500 次置 `MOTOR_BLOCKED`。用 `error_count()`、`error_type()` 查。它只记错误，不会替应用停车 |
 
-```cpp
-using enum PidController::Improvement;
+`dead_band` 是误差阈值，单位和测量值相同。阈值为正且选了策略，误差绝对值不超过阈值时才生效。多个策略同时开启时按下面的顺序取第一个。
 
-static constexpr PidController::Config kSpeedConfig{
-    .kp = 100.0f,
-    .max_out = 5000.0f,
-    .integral_limit = 1000.0f,
-    .dead_band = 0.01f,
-    .improvement = PidController::make_improvements({
-        integral_limit,
-        increment_of_out,
-        deadband_hold_output,
-    }),
-};
-```
+1. `deadband_hold_output` 保持上一轮输出和已有积分。
+2. `deadband_zero_output` 输出清零，保留已有积分。
+3. `deadband_zero_error` 把误差当零，前馈、滤波和其余计算继续。所以进死区了也可能还有输出。
 
-运行时给速度控制加上积分限幅，并保留其他已启用的选项：
+## USART3 能在线调参吗
 
-```cpp
-speed_pid.config().integral_limit.store(1000.0f);
-auto improvements = speed_pid.config().improvement.load();
-improvements.set(PidController::integral_limit);
-speed_pid.config().improvement.store(improvements);
-```
+当前不能。[debug_task.cpp](../../APP/tasks/debug_task.cpp) 只把 USART3 交给了日志。改 R3 的速度环要改配置、重新编译，接着看 [Ozone 或回传](../../docs/validation.md)。
 
-### PidController::Improvement
+仓库保留了 TR2 的 [Viewer 服务](../viewer/viewer.hpp)。带名字的 PID 可以登记到 Viewer，但要单独接入 `viewer::Service::bind()` 和 `periodic()` 才能通信。若以后启用，复用已经创建的 `UartPortDma<128, 128, 512>`，让服务独占接收流，不要再建一个 `huart3` 对象。
 
-用 `improvements.set(PidController::选项名)` 开启，用 `improvements.reset(PidController::选项名)` 关闭，最后写回 `improvement`。普通使用不必全开。
+Viewer 服务通常每 1 ms 运行一次，每轮最多处理 128 字节，回复优先，约每 10 ms 尝试更新四个监视通道。对象按登记顺序编号，最多 255 个，`0xFF` 无效。
 
-- `increment_of_out`
-  - 改用增量式输出计算。按你的控制需求选择，默认关闭。
-  - 反馈输出历史与前馈分开保存，本次前馈不会重复累加到反馈历史中。
-- `trapezoid_integral`
-  - 使用梯形积分方式，不需要额外参数。
-- `changing_integration_rate`
-  - 误差较大时减弱或暂停积分累积，同时配置 `coef_a`、`coef_b`。
-- `derivative_on_measurement`
-  - 微分部分使用测量值的变化，不使用目标值的变化。
-- `derivative_filter`
-  - 平滑微分输出，同时配置 `derivative_lpf_rc`。
-- `integral_limit`
-  - 限制积分输出，同时配置 Config 中的 `integral_limit`。
-- `output_filter`
-  - 平滑最终输出，同时配置 `output_lpf_rc`。
-- `error_handle`
-  - 开启堵转判断，通过 `error_type()` 查看，不会替你发送停机命令。
-- `deadband_zero_output`
-  - 死区内输出为 0，暂停积分累积，仅保留已有积分累计值，不继续输出积分值，也不应用本次前馈或输出滤波。
-- `deadband_hold_output`
-  - 进入允许误差范围时保持上一帧输出，暂停积分累积并保留积分累计状态；输出仍受 `max_out` 限制。离开范围后恢复正常计算。
-  - 不在死区内重新计算或滤波输出，忽略本次前馈。
-- `deadband_zero_error`
-  - 死区内将参与计算的误差置为 0，继续执行 PID、前馈、滤波和限幅；参考值与测量值保持原值。
-
-三个死区策略默认均关闭；同时启用多个时，优先级为 `deadband_hold_output` > `deadband_zero_output` > `deadband_zero_error`。
-
-### Viewer 接入
-
-需要在电脑上查看曲线、修改 PID 参数时，使用通用的 `viewer::Service`。`PidController` 内置 `viewer::Object`，构造时通过 `viewer::Binding<PidController>` 自动登记，不需要另建观测对象或手动注册。PID 和串口对象应具有静态存储期，并在开始通信前完成构造。
-
-下面接续开头的 `speed_pid`，以 USART3 为例。应用中已有 USART3 对象时，直接绑定该对象；本项目已在 `APP/tasks/debug_task.cpp` 中接入，无需重复绑定或另建任务。
-
-```cpp
-#include "viewer.hpp"
-#include "usart.h"
-
-// 函数外创建，且早于 rtos_resource_init()。
-DMA_BUFFER_BSS(viewer_uart)
-UartPortDma<128, 128, 512> viewer_uart{huart3, {}};
-
-// 串口初始化和 RTOS 资源创建完成后，在 Viewer 任务开始时调用一次。
-void init_pid_viewer() {
-    viewer::Service::bind(viewer_uart);
-}
-
-void update_pid_viewer() { // 绑定后，在同一任务中约每 1 毫秒调用
-    viewer::Service::periodic();
-}
-```
-
-UART 的 TX DMA 使用 NORMAL、RX DMA 使用 CIRCULAR，并接好项目的串口回调。`periodic()` 会启动或恢复已停止的接收，不必在上述示例中另行启动 RX。电脑端使用配套 Viewer，这里不需要自己拼接上位机消息。
-
-- `static void bind(UartPortDma<128, 128, 512>& port)`
-  - 传入已创建的 DMA 串口。发送、接收和接收流缓冲区分别为 128、128 和 512 字节。
-  - 清空协议解析缓存、待发响应和监控通道选择；下一次 `periodic()` 检查并推进接收。
-  - Viewer 独占接收流缓冲区。其他模块可以在同一任务中使用同一个 DMA 串口对象提交完整帧，发送忙时下轮重试。
-- `static void periodic()`
-  - 在同一个任务里周期调用，建议每 1 毫秒一次；使用内部毫秒时钟，不传时间戳。
-  - 每轮最多消费 128 字节，处理请求、发送响应并更新监控数据；串口忙或响应队列满时，后续轮次继续处理。
-  - 支持四个监控通道；选好通道后，约每 10 毫秒尝试发送目标值与测量值，响应优先于监控数据。
-
-#### PID 参数与重置
-
-Viewer 的五个参数槽位按以下顺序绑定，写入直接更新 PID 配置，不自动重置计算状态：
-
-| 槽位 | Viewer 参数名 | PID 配置字段 |
-| --- | --- | --- |
-| 0 | `kp` | `kp` |
-| 1 | `ki` | `ki` |
-| 2 | `kd` | `kd` |
-| 3 | `dband` | `dead_band` |
-| 4 | `max` | `max_out` |
-
-`dband` 只调整阈值，不会启用死区策略；策略仍由固件的 `improvement` 配置选择。`max` 调整输出幅值上限，设为 0 后没有非零输出。
-
-服务拒绝包含 NaN 或无穷大的调参请求，当前 PID 绑定没有额外的参数范围校验。五个参数逐项原子写入，不保证控制任务同时看到一整组新值。
-
-Viewer 的重置指令在临界区内调用 PID 的 `reset()`，保留配置和故障记录；下次计算返回 0。监控采样同样在临界区内读取目标值和测量值。应用自行调用其他状态接口时，仍需安排好与控制任务的访问顺序。
-
-观测编号由服务按登记顺序分配，最多 255 个对象，`0xFF` 表示无效编号。应用直接持有并访问自己的 PID 对象。
+五个槽依次是 `kp`、`ki`、`kd`、`dband`、`max`，后两个对应 `dead_band` 和 `max_out`。写入时会拒绝非有限数，其他范围仍由应用负责。写参数不会自动重置，单独发重置命令才调用 `reset()`。

@@ -1,222 +1,48 @@
-# uart_port
+# 串口数据从哪儿读
 
-假设电脑通过 USART3 给一盏灯发送占空比和亮灯时长。板子收到后保存两个值，再交给点灯代码执行。
+车上有四个串口已经分给了具体任务。调试时先找负责读它的任务。给同一个 `huart` 再建一个对象，会在登记时撞上[断言](../../MODULE/asserter/README.md)。
 
-每帧 4 字节，位置从 0 开始，按从左到右的顺序发送。
-
-**亮灯控制帧**
-
-| 帧位置 | 字节 0 | 字节 1 | 字节 2～3 |
+| 句柄 | [车上的对象](../../APP/robot/robot.hpp) | 谁在用 | 波特率 |
 | --- | --- | --- | --- |
-| 数据 | 帧头 `0x01` | 占空比 | 亮灯时长（毫秒） |
-| 数据类型 | `uint8_t` | `uint8_t` | `uint16_t` |
+| `huart2` | `rs4851_port` | [气控总线](../rs485_bus/README.md) | 500000 |
+| `huart3` | `uart3_debug_port` | [日志任务](../../APP/tasks/debug_task.cpp)，只发日志 | 115200 |
+| `huart6` | `uart6_port` | [遥控接收机](../../MODULE/remote_controller/remote_controller.hpp) | 420000 |
+| `huart10` | `uart10_port` | [IMU](../../APP/imu/imu.hpp) | 115200 |
 
-占空比为 `0～100`，时长为 `0～65535` 毫秒，低字节在前。例如 `01 32 E8 03` 表示占空比 50%，亮 1000 毫秒。
+## 收到半包，下一半在哪
 
-```cpp
-#include "uart_port_dma.hpp"
-#include "frame_parser.hpp"
-#include "rtos_task.hpp"
-#include "usart.h"
-#include <array>
-#include <span>
+以 IMU 为例。[`Imu::Port`](../../APP/imu/imu.hpp) 是 `UartPortDma<0, 128, 256>`。第一个 0 表示这里不用 DMA 发数据。接收端有一块 128 字节的循环 DMA 数组，还有一块 256 字节的流缓冲给任务读。
 
-using LedFrame = frame::Frame<
-    frame::Header<0x01>,
-    frame::Field<uint8_t>,
-    frame::Field<uint16_t>>;
-using LedParser = frame::FrameParser<LedFrame>;
+DMA 往 `m_rx_buffer` 里循环写。半满、传输完成或串口空闲时，[回调](uart_port.cpp)里的 `size` 表示 DMA 当前写到的位置。驱动从上次的位置开始算出新数据，绕回开头时拆成尾部和头部两段，再交给 `m_rx_stream_buffer`。同一位置不会重复交付，半传输事件里偶尔出现的 `size=0` 会跳过。
 
-// 放在函数外，rtos_resource_init() 之前创建。
-DMA_BUFFER_BSS(led_uart) UartPortDma<64, 64, 256> led_uart{huart3, {}};
-uint8_t led_duty{};
-uint16_t led_duration_ms{};
-LedParser parser({
-    [](LedParser&, const LedFrame::DataTuple& data) {
-        auto [duty, duration_ms] = data;
-        if (duty <= 100) {
-            led_duty = duty;
-            led_duration_ms = duration_ms;
-            // 在这里接入点灯代码。
-        }
-    }
-});
+任务每次拿到的字节数和协议包长没有固定关系。一段里可能有两帧，也可能只有半帧。让同一个[解析器](../../MODULE/frame_codec/README.md)接着吃下一段，别在每次读取前把它清空。
 
-// 串口和 RTOS 资源已准备好后，作为接收任务的工作代码运行。
-void receive_led_task() {
-    while (led_uart.start_receive_to_idle_dma() != HAL_OK) { rtos::delay(1); }
-    std::array<uint8_t, 64> buffer{};
-    while (true) {
-        auto length = led_uart.block_for_received_chunk(buffer);
-        parser.feed_and_parse(std::span<const uint8_t>{buffer.data(), length});
-    }
-}
+| 任务想怎么读 | 调用 |
+| --- | --- |
+| 现在有多少读多少，不等 | `port.m_rx_stream_buffer.receive_to(buf, 0)` |
+| 最多等 10 ms | `port.m_rx_stream_buffer.receive_to(buf, 10)`，遥控和 IMU 都这样读 |
+| 一直等到有数据 | `port.block_for_received_chunk(buf)`，没开流缓冲时直接返回 0 |
 
-// 需要发出同样格式的命令时，在任务中调用。
-HAL_StatusTypeDef send_led_command() {
-    auto bytes = LedFrame::serialize({uint8_t{50}, uint16_t{1000}});
-    return led_uart.start_transmit_dma(bytes);
-}
-```
+三个模板参数按发送区、接收区、接收流缓冲的字节数排列，默认都是 0。最后一个为 0 时没有流缓冲，可以接 `on_receive_to_idle_chunk`。同一条流只让一个任务读。
 
-这个例子保存数值，不会自动在 1000 毫秒后关灯。点灯和计时由应用完成。`receive_led_task()` 是任务里要执行的工作，不要在调度器启动前直接调用它。
+## 加一个 DMA 串口
 
-接入时按下面的顺序准备：
+1. 在 CubeMX 里开 UART 和 DMA 中断，RX 选 Circular，TX 选 Normal。用到哪侧就配置哪侧。会调用 FreeRTOS 的中断要检查优先级。
+2. 用 [`DMA_BUFFER_BSS`](../memory_map/README.md) 把整个 [`UartPortDma`](uart_port_dma.hpp) 对象放进 D2。构造时传 HAL 句柄和回调表，不装回调就传 `{}`。管理器最多登记 12 个对象，靠句柄地址分发中断。对象要比中断和任务活得久，不能复制、移动。
+3. 等外设和 RTOS 资源就绪，让使用它的任务启动接收。`start_receive_to_idle_dma()` 只启动一次，接收中再调会返回 `HAL_BUSY`。接在 `Rs485Bus` 上的串口由总线启动。遥控和 IMU 在自己的 `init()` 里用 `restart_receive_to_idle_dma()` 停旧接收、清掉流里的旧字节再重启。
 
-1. CubeMX 配置 USART3、引脚、波特率、DMA 和相关中断。通信双方串口参数要相同。
-2. 接收 DMA 选 `CIRCULAR`，发送 DMA 选 `NORMAL`；USART 中断也要开启。
-3. 在全局创建上面的对象。一个串口只建一个 `UartPort` 对象，`"led-uart3"` 这个名字也不要和其他 DMA 串口实例重复。
-4. 本项目在 `MX_FREERTOS_Init()` 中调用 `rtos_resource_init()`；接收任务开始运行后，再启动 DMA 接收。
+## 发出去没有
 
-项目的 `uart_port.cpp` 已经把 HAL 回调接好，不要在别处重复定义同名 HAL 回调。接收的一批字节可能是半帧，也可能包含多帧，所以示例把它们交给同一个 [FrameParser](../../MODULE/frame_codec/README.md)。
+`start_transmit_dma(msg)` 和 [`start_transmit_it(msg)`](uart_port_it.hpp) 都先复制到端口自己的发送区，不替你排队。调用返回后可以复用原始数据。长度超过发送区返回 `HAL_ERROR`，前一帧没发完会遇到 `HAL_BUSY`。收到 `HAL_OK` 表示启动成功，最后一位发完要等 UART 的 TC 回调，届时才解锁并增加 `transmit_complete_count()`。
 
-### UartPortDma<TxBufferSize = 0, RxBufferSize = 0, RxStreamBufferSize = 0>
+只想收固定长度时，也可以用 `UartPortIt<TxSize, RxSize>`。`start_receive_it(n)` 只收这一次，超过接收区大小就失败。完成后从 `m_rx_buffer` 取走这 n 个字节，再安排下一次接收。
 
-在静态存储期的实例定义处加上 `DMA_BUFFER_BSS(id)`，让实例及内嵌缓冲区一起进入 D2 SRAM。每个实例使用全项目唯一的 ID。
+[公共接口](uart_port.hpp)还有阻塞的 `transmit(msg, timeout)` 和 `receive(buf, timeout)`，超时按 HAL 毫秒传入。长度会转成 16 位，调用前自己限制在 65535 字节以内。`abort_all_receive()` 和 `abort_all_transmit()` 同步中止，发送中止成功会解锁。这些阻塞操作都留在任务里。
 
-DMA 串口。上面的 `64, 64, 256` 分别是发送数组、DMA 接收数组、任务接收缓冲区的大小，单位都是字节。
+## 没收到数据时
 
-- `explicit UartPortDma(UART_HandleTypeDef& huart, Callbacks callbacks)`
-  - 第一项填项目的串口句柄，例如 `huart3`。第二项填事件处理代码，不需要时写 `{}`。
-  - 第一个配置项是唯一名字，像 `"led-uart3"` 这样写。
-  - 收发容量默认都是 0，要用哪个就给哪个留空间。任务接收缓冲区也要满足 [StreamBuffer](../../MODULE/rtos_resource_wrapper/README.md) 的最小容量要求，示例使用 256。
-- `HAL_StatusTypeDef start_receive_to_idle_dma()`
-  - 启动连续接收，正常运行期间只需启动一次，不用每收一批就重启。
-  - 成功返回 `HAL_OK`，已经在接收时返回 `HAL_BUSY`，其他错误按 HAL 返回值处理。
-  - 支持任务和中断上下文，分别使用对应的 FreeRTOS 临界区 API 保护启动过程。
-- `std::size_t block_for_received_chunk(std::span<uint8_t> output_buffer)`
-  - 等到有数据后，写进给定数组，返回实际写入的字节数。
-  - 只有数组的前面这么多字节有效，不一定填满数组。
-  - 没有数据时会等待，只在任务里调用。没有启用任务接收缓冲区时直接返回 0。
-- `HAL_StatusTypeDef start_transmit_dma(std::span<const uint8_t> msg)`
-  - 开始发送给定字节，先复制到串口自己的发送数组，返回后原数组可以复用。
-  - `HAL_OK` 只表示成功开始发送，不表示已经发完。
-  - `HAL_BUSY` 表示上一次还没发完；这次不会排队，需要之后自己重试。
-  - 数据超过发送容量时返回 `HAL_ERROR`。不要传空数据。
-- `RxStreamBuffer m_rx_stream_buffer`
-  - 已启用时，可以用它不等待地读取：`led_uart.m_rx_stream_buffer.receive_to(buffer, 0)`。
-  - 返回实际读到多少字节，0 表示这次没有数据。具体读写用法见 [StreamBuffer](../../MODULE/rtos_resource_wrapper/README.md)。
-  - 它和 `block_for_received_chunk()` 读的是同一份数据，安排一个地方读取即可。
-- `std::size_t m_rx_stream_dropped_bytes`
-  - 任务接收缓冲区放不下时，记录有多少字节没放进去。
-  - 并发读写通过临时 `std::atomic_ref` 完成，用 `std::atomic_ref{led_uart.m_rx_stream_dropped_bytes}.load(std::memory_order_relaxed)` 查看；增加时要及时读取或增大缓冲区。
+- `handle()` 取 HAL 句柄，`is_receiving()` 和 `is_transmitting()` 看是否还在工作。`is_in_error()` 看当前错误，`error_count()` 看历史错误回调次数。后者和发送完成次数都是 32 位计数，允许回绕。
+- 若 `m_rx_stream_dropped_bytes` 在涨，说明任务没来得及读。流缓冲会留下塞得进去的前半段，剩下的字节计入丢失量。代码里并发读这个数用 `std::atomic_ref`。查任务有没有阻塞、缓冲是否太小。
+- DMA 出错时会释放发送锁、停 DMA、清串口错误标志。有接收区时尝试重开一次，流里的旧字节还在。需要丢弃残包时，在接收任务里重启并重置相应的解析状态。不能只看当下的错误码。
 
-DMA 自带的 `m_tx_buffer`、`m_rx_buffer` 平时不用自己操作，发送和接收使用上面的方法即可。
-
-### UartPort::Callbacks
-
-需要在事件发生时执行代码，就在创建串口时填这些选项。没填的事件不处理，像开头那样全部填 `{}` 也可以正常使用任务接收。
-
-- `on_transmit_complete(UartPort&)`
-  - 上一次异步发送真正完成后调用。
-- `on_receive_complete(UartPort&)`
-  - 普通定长接收完成时调用。例如下面的 IT 接收就使用它。
-- `on_receive_to_idle_chunk(UartPort&, std::span<const uint8_t>)`
-  - DMA 接收有新增字节时调用，第二项就是本次新增的数据。
-  - 可能分多次调用，不代表每次是一整帧。数据只在这次调用期间使用，要保存就当场复制。
-  - 即使填了这个处理函数，启用的任务接收缓冲区仍会收到数据，不要重复处理同一批字节。
-- `on_receive_to_idle_event(UartPort&, ReceiveToIdleEvent, uint16_t)`
-  - 需要区分 DMA 收满、收到一半、接收线空闲这三种事件时使用。
-  - 第三项是 DMA 在数组里写到的位置，不是本次新增的字节数。平时处理数据优先用 `on_receive_to_idle_chunk`。
-- `on_error(UartPort&, uint32_t)`
-  - 串口发生收发错误时调用，第二项是 HAL 错误码。
-  - DMA 串口在调用此回调前，已释放发送忙标志、停止 TX/RX DMA、清除 UART 错误和 IDLE 标志、重置 DMA 读取位置，并尝试重启 RX。
-  - 与旧仓库一致，只尝试一次；启动失败没有自动重试，也不会补发被中止的 TX 数据。仅发送的 DMA 串口不启动 RX。
-  - 中断恢复不清空任务接收流缓冲区或业务解析器，回调收到的仍是恢复前的错误码。
-
-这些处理函数在中断里执行，不要延时、长时间等待或做耗时工作。需要任务处理时，优先使用开头的接收缓冲区写法。
-
-### 回调里要用自己保存的数据时
-
-还是上面的灯。如果任务想知道消息是否已经发完，可以准备一份发送状态，让发送完成回调修改它：
-
-```cpp
-#include <atomic>
-
-struct LedSendState {
-    alignas(std::atomic_ref<bool>::required_alignment) bool completed{false};
-};
-
-LedSendState led_send_state;
-
-// 在启动串口收发前调用一次。led_uart 使用开头已经创建的串口。
-void configure_led_callbacks() {
-    led_uart.m_callback_context = &led_send_state;
-    led_uart.m_callbacks.on_transmit_complete = [](UartPort& uart) {
-        auto& state = *static_cast<LedSendState*>(uart.m_callback_context);
-        std::atomic_ref{state.completed}.store(true, std::memory_order_release);
-    };
-}
-```
-
-这里的 `m_callback_context` 用来记住回调要操作哪份数据：先把 `led_send_state` 的地址存进去，发送完成时再通过它找到这份状态。任务每次发送前用 `std::atomic_ref{led_send_state.completed}.store(false, std::memory_order_release)` 清除标志，之后用 `std::atomic_ref{led_send_state.completed}.load(std::memory_order_acquire)` 查看是否发完。状态以普通 `bool` 保存，并发读写均通过临时 `std::atomic_ref` 完成。
-
-- `m_callbacks` 可以直接修改。示例只填发送完成处理，其他事件原来怎么处理就仍然怎么处理。
-- 同一个串口的所有回调共用 `m_callback_context`。如果还要保存别的状态，可以一起放进 `LedSendState`。
-- `static_cast<LedSendState*>` 表示按 `LedSendState` 的类型取回地址。存进去是什么类型，取出来就写什么类型。
-- 没设置地址时是 `nullptr`，不要直接拿来访问数据。串口只记住地址，不会复制这份状态；像例子这样把状态放在函数外，保证回调执行时它还在。
-- 在启动收发前设置好处理代码和地址。回调正在执行时，不要从另一个任务修改它们。
-
-### UartPortIt<TxBufferSize = 0, RxBufferSize = 0>
-
-需要少量定长数据、使用 IT 收发时选择它。下面是另一种接收写法，不要与开头的 DMA 例子同时绑定 USART3：
-
-```cpp
-#include "uart_port_it.hpp"
-#include "usart.h"
-#include <atomic>
-
-alignas(std::atomic_ref<bool>::required_alignment) bool received{false};
-UartPortIt<16, 4> it_uart{huart3, {
-    .on_receive_complete = [](UartPort&) {
-        std::atomic_ref{received}.store(true, std::memory_order_release);
-    }
-}};
-
-// USART3 初始化完成后，在任务里调用。
-void receive_once() {
-    std::atomic_ref{received}.store(false, std::memory_order_release);
-    if (it_uart.start_receive_it(4) != HAL_OK) return;
-    // 之后由任务检查 std::atomic_ref{received}.load(std::memory_order_acquire)，
-    // 为 true 时处理 it_uart.m_rx_buffer。
-    // 处理完成后再调用 start_receive_it(4)，开始下一次接收。
-}
-```
-
-- `explicit UartPortIt(UART_HandleTypeDef& huart, Callbacks callbacks)`
-  - 两项分别填串口句柄和事件处理代码，容量单位是字节。
-- `HAL_StatusTypeDef start_receive_it(uint16_t size)`
-  - 启动一次定长接收，收到 `size` 字节后执行 `on_receive_complete`。
-  - `size` 必须是正数，不能超过接收容量。再次接收要重新调用。
-- `HAL_StatusTypeDef start_transmit_it(std::span<const uint8_t> msg)`
-  - 开始一次发送，先复制到自己的发送数组。
-  - `HAL_OK` 表示开始成功，`HAL_BUSY` 表示上一次未结束，超过容量时返回 `HAL_ERROR`。
-- `std::array<uint8_t, RxBufferSize> m_rx_buffer`
-  - 定长接收完成后，从这里读取本次收到的内容，处理完再开始下一次接收。
-
-### UartPort：两种串口都能用的方法
-
-直接在 `led_uart` 或 `it_uart` 上调用，不必再创建一个 `UartPort`。
-
-- `HAL_StatusTypeDef transmit(std::span<const uint8_t> msg, uint32_t timeout)`
-  - 同步发送，会等到发送结束或超时，第二项单位是毫秒。
-  - 不要和 IT/DMA 发送同时使用，也不要在中断里调用。
-- `HAL_StatusTypeDef receive(std::span<uint8_t> buffer, uint32_t timeout)`
-  - 同步接收，会等到给定数组填满或超时，第二项单位是毫秒。
-  - 不要和已启动的 IT/DMA 接收同时使用，也不要在中断里调用。
-  - 同步收发单次长度不要超过 65535 字节，返回 `HAL_OK` 表示这次完成。
-- `bool is_transmitting() const noexcept`
-  - 查看 IT/DMA 发送是否仍在进行，正常发完后返回 `false`。
-  - 只是查看，不会等待，也不代表下一次调用一定不会忙。
-- `uint32_t transmit_complete_count() const noexcept`
-  - 查看异步发送完成了多少次。
-- `uint32_t error_count() const noexcept`
-  - 查看串口错误回调发生了多少次。
-- `HAL_StatusTypeDef abort_all_receive()`
-  - 终止当前 IT/DMA 接收。之后需要接收时再启动，不要在中断里调用。
-- `HAL_StatusTypeDef abort_all_transmit()`
-  - 终止当前 IT/DMA 发送。不要在中断里调用。
-- `UART_HandleTypeDef& handle() noexcept`
-  - 需要调用其他 HAL 串口接口时，取出所绑定的句柄。
-
-串口对象要一直保留。`UartPortManager` 和 HAL 转发方法由项目处理，平时不需要直接调用，也不要绕开发送方法手动修改内部缓冲区。
+自己装回调时看 [`UartPort::Callbacks`](uart_port.hpp) 和[分发顺序](uart_port_manager.hpp)。`on_transmit_complete` 管发送完成，`on_receive_complete` 管定长接收，`on_receive_to_idle_chunk` 给新增字节，`on_receive_to_idle_event` 给事件和写入位置，`on_error` 给原始错误码。它们都在中断里跑。回调里借到的字节随时会被 DMA 覆盖，要留就马上复制。跨任务共享的状态用原子量或队列，别在中断里等数据。
