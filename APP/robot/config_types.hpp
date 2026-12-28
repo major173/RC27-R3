@@ -5,7 +5,10 @@
 #include "vesc_protocol.hpp"
 
 #include <array>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <numbers>
 
 namespace r3 {
 
@@ -64,23 +67,38 @@ struct AirMap {
 }
 
 struct DriveConfig {
-    float radius_m{};                 // 新轮有效半径
-    float arm_m{};                    // 底盘中心到轮心，三轮等距且切向安装
-    std::array<int, 3> sign{1, 1, 1}; // 前、左、右
-    float pole_pairs{21};             // 旧车 U8 参数，换电机后重新核对
-    float reduction{3};
+    float radius_m{};                  // 轮子有效半径
+    float arm_m{};                     // 底盘中心到轮心，三轮等距且切向安装
+    std::array<int, 3> sign{1, 1, 1};  // 前、左、右
+    float reduction{3591.0f / 187.0f}; // M3508 原装减速箱，输出轴直连轮子
     float max_wheel_rpm{};
+    float kp{};                  // mA / (rad/s)
+    float ki{};                  // mA / rad
+    float current_limit_ma{};    // 每台 C620 的限流值
     float max_translation{0.5f}; // m/s
     float max_rotation{0.8f};    // rad/s
+
+    /// @brief C620 驱动已经除过减速比，这里只换单位和安装方向。
+    [[nodiscard]] constexpr float wheel_rpm(std::size_t i, float rad_s) const {
+        return static_cast<float>(sign[i]) * rad_s * (30.0f / std::numbers::pi_v<float>);
+    }
+
+    /// @brief 将车体约定的轮速换到电机输出轴方向，供速度环使用。
+    [[nodiscard]] constexpr float motor_rad_s(std::size_t i, float rpm) const {
+        return static_cast<float>(sign[i]) * rpm * (std::numbers::pi_v<float> / 30.0f);
+    }
 
     [[nodiscard]] constexpr bool valid(bool enabled) const {
         for (int direction : sign) {
             if (!valid_sign(direction)) return false;
         }
-        if (!(pole_pairs > 0 && reduction > 0)) return false;
+        if (!std::isfinite(reduction) || reduction <= 0) return false;
+        if (!(current_limit_ma >= 0 && current_limit_ma <= 20'000)) return false;
         if (!enabled) return true;
-        return radius_m > 0 && arm_m > 0 && max_wheel_rpm > 0 && max_translation > 0 &&
-               max_rotation > 0;
+        constexpr auto positive = [](float x) { return std::isfinite(x) && x > 0; };
+        return positive(radius_m) && positive(arm_m) && positive(max_wheel_rpm) &&
+               positive(max_translation) && positive(max_rotation) && positive(kp) &&
+               std::isfinite(ki) && ki >= 0 && current_limit_ma > 0;
     }
 };
 

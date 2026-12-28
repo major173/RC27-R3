@@ -11,6 +11,7 @@ void actuator_tests() {
 
     Inputs in{};
     in.now = 0xFFFFFFFEU;
+    in.sensors.wheels = {8, -9, 10};
     in.sensors.reach_motor_rad_s = 1.25f;
     const Outputs out{.wheels = {1, 2, 3}, .reach_rad_s = -1, .launch_rpm = 500, .air = 3};
     Actuators tx{kSim};
@@ -21,6 +22,7 @@ void actuator_tests() {
     const auto launch = tx.read(Bus::Launch, in.now);
     CHECK(drive.seq == reach.seq && drive.seq == launch.seq);
     CHECK(drive.out.wheels == out.wheels && launch.out.launch_rpm == out.launch_rpm);
+    CHECK(drive.wheel_fb_rpm == in.sensors.wheels);
     CHECK(reach.reach_fb_rad_s == in.sensors.reach_motor_rad_s);
     CHECK(reach.out.reach_rad_s == out.reach_rad_s);
 

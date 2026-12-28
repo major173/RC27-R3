@@ -4,6 +4,7 @@
 #include "air_ctrl_node.hpp"
 #include "auto_coordinator.hpp"
 #include "c6x0.hpp"
+#include "c6x0_motor_with_pid.hpp"
 #include "can_encoder.hpp"
 #include "exchange.hpp"
 #include "host_comm.hpp"
@@ -40,10 +41,11 @@ DMA_BUFFER_BSS(uart10_port)
 inline Imu::Port uart10_port{huart10, {}};
 inline Imu imu{uart10_port};
 
-// CAN1  三全向轮，顺序与底盘解算及遥测一致
-inline VescMotor chassis_f_motor{can1_bus, 1, kDrive.pole_pairs, kDrive.reduction, kDrive.sign[0]};
-inline VescMotor chassis_l_motor{can1_bus, 2, kDrive.pole_pairs, kDrive.reduction, kDrive.sign[1]};
-inline VescMotor chassis_r_motor{can1_bus, 3, kDrive.pole_pairs, kDrive.reduction, kDrive.sign[2]};
+// CAN1  三台 M3508 共用 C620 电流帧 0x200，顺序与底盘解算及遥测一致
+inline C6x0Bus can1_c6x0{can1_bus};
+inline C6x0MotorWithPid<false> chassis_f_motor{can1_c6x0, C6x0Model::C620, "chassis_f", 1};
+inline C6x0MotorWithPid<false> chassis_l_motor{can1_c6x0, C6x0Model::C620, "chassis_l", 2};
+inline C6x0MotorWithPid<false> chassis_r_motor{can1_c6x0, C6x0Model::C620, "chassis_r", 3};
 inline constexpr std::array wheels{&chassis_f_motor, &chassis_l_motor, &chassis_r_motor};
 
 // CAN2  伸缩与拍球

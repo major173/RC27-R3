@@ -34,7 +34,7 @@ void sample_mechanics(r3::Inputs& in) {
     fb.tx_failed = !actuators.tx_ok();
     fb.limits = read_limits();
     for (std::size_t i = 0; i < wheels.size(); ++i) {
-        fb.wheels[i] = wheels[i]->rpm();
+        fb.wheels[i] = kDrive.wheel_rpm(i, wheels[i]->get_current_speed());
         if (wheels[i]->is_online()) fb.online |= kWheelFlags[i];
     }
     fb.launch = {launch_a_motor.rpm(), launch_b_motor.rpm()};

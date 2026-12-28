@@ -30,7 +30,11 @@ inline constexpr Config kRobot{
         {
             .radius_m = 0,
             .arm_m = 0,
+            .sign = {1, 1, 1}, // 前、左、右，按实车旋向核对
             .max_wheel_rpm = 0,
+            .kp = 0,
+            .ki = 0, // 先调比例，确认需要积分后再加
+            .current_limit_ma = 0,
         },
     .reach =
         {
@@ -58,7 +62,7 @@ inline constexpr Config kRobot{
 static_assert(kRobot.valid_modes(), "R3: incompatible checkout, inspection or fixed-rig mode");
 static_assert(kRobot.valid_air(), "R3: check AirCTRL node, channel mapping and valve timing");
 static_assert(kRobot.drive.valid(kRobot.drive_enabled),
-              "R3: check drive geometry and speed limits");
+              "R3: check wheel geometry, direction, speed PI and C620 current limit");
 static_assert(kRobot.reach.valid(kRobot.reach_enabled), "R3: check reach stroke, PID and timeout");
 static_assert(kRobot.launch.valid(kRobot.launch_enabled),
               "R3: check launcher gates, RPM and timing");

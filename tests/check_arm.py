@@ -27,7 +27,9 @@ def inspect_image():
     symbols = read("nm", "-C")
     for name in ["main", "Reset_Handler", "robot::telemetry", "robot::auto_coordinator",
                  "robot::chassis", "robot::ball_handler", "robot::launcher", "robot::actuators",
-                 "can1_comm_task", "can2_comm_task", "can3_comm_task", "control_task",
+                 "robot::can1_c6x0", "robot::chassis_f_motor", "robot::chassis_l_motor",
+                 "robot::chassis_r_motor", "can1_comm_task", "can2_comm_task", "can3_comm_task",
+                 "control_task",
                  "auto_mission::AutoCoordinator::periodic(", "r3::Launcher::periodic(",
                  "r3::BallHandler::periodic(", "pxCurrentTCB", "Asserter::source"]:
         if name not in symbols:

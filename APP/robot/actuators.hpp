@@ -12,7 +12,8 @@ struct MotorCmd {
     std::uint32_t seq{};
     std::uint32_t at_ms{};
     Outputs out{};
-    float reach_fb_rad_s{}; // 同一周期的伸缩速度反馈，供 CAN2 速度环使用
+    std::array<float, 3> wheel_fb_rpm{}; // 与底盘目标同一周期，前、左、右
+    float reach_fb_rad_s{};              // 同一周期的伸缩速度反馈，供 CAN2 速度环使用
 };
 
 /// @brief 每 1 ms 发布一次。跨任务访问由调用方在短临界区内完成。
@@ -28,7 +29,7 @@ public:
 
     /// @brief 新周期覆盖旧目标，所有已使能的总线都要重新报告发送结果。
     void publish(const Inputs& in, const Outputs& out) {
-        m_cmd = {m_cmd.seq + 1, in.now, out, in.sensors.reach_motor_rad_s};
+        m_cmd = {m_cmd.seq + 1, in.now, out, in.sensors.wheels, in.sensors.reach_motor_rad_s};
         m_pending = m_mask;
         m_failed = false;
     }

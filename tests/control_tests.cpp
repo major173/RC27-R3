@@ -2,6 +2,7 @@
 #include "test_support.hpp"
 
 #include <cmath>
+#include <numbers>
 #include <string_view>
 
 void protocol_tests();
@@ -20,6 +21,52 @@ void chassis() {
     cfg.max_wheel_rpm = 3;
     const auto limited = chassis.periodic({0, 1, 0});
     CHECK(std::abs(limited[0] - 3) < 1e-5f && limited[1] == -0.5f * limited[0]);
+}
+
+void wheel_drive() {
+    auto cfg = kSim.drive;
+    CHECK(cfg.valid(true));
+    CHECK(!DriveConfig{}.valid(true));
+    CHECK(DriveConfig{}.valid(false));
+
+    // 原装减速箱转子 3591 rpm 时，轮端为 187 rpm；左右安装方向独立。
+    cfg.sign = {1, -1, 1};
+    constexpr float rotor_rad_s = 3591.0f * std::numbers::pi_v<float> / 30.0f;
+    const float wheel_rad_s = rotor_rad_s / cfg.reduction;
+    CHECK(std::abs(cfg.wheel_rpm(0, wheel_rad_s) - 187) < 0.001f);
+    CHECK(std::abs(cfg.wheel_rpm(1, wheel_rad_s) + 187) < 0.001f);
+    CHECK(std::abs(cfg.motor_rad_s(1, 187) + wheel_rad_s) < 0.001f);
+    CHECK(std::abs(cfg.motor_rad_s(2, 187) - wheel_rad_s) < 0.001f);
+
+    cfg.current_limit_ma = 20'000;
+    CHECK(cfg.valid(true));
+    cfg.current_limit_ma = 20'001;
+    CHECK(!cfg.valid(true));
+    cfg.current_limit_ma = 0;
+    CHECK(!cfg.valid(true));
+    cfg = kSim.drive;
+    cfg.ki = 0;
+    CHECK(cfg.valid(true));
+    cfg.kp = 0;
+    CHECK(!cfg.valid(true));
+    cfg = kSim.drive;
+    cfg.ki = -1;
+    CHECK(!cfg.valid(true));
+    cfg = kSim.drive;
+    cfg.reduction = 0;
+    CHECK(!cfg.valid(false));
+
+    for (auto flag : {Front, Left, Right}) {
+        Rig r;
+        r.arm();
+        r.packet().cmd_vx = 0.2f;
+        r.tick();
+        CHECK(r.out.wheels[1] < 0 && r.out.wheels[2] > 0);
+        r.in.sensors.online &= static_cast<std::uint8_t>(~flag);
+        r.tick();
+        CHECK(r.fault() == Fault::MotorOffline);
+        r.check_off();
+    }
 }
 
 void remote_controls() {
@@ -289,6 +336,7 @@ int simulate();
 int main(int argc, char** argv) {
     if (argc == 2 && std::string_view(argv[1]) == "--simulate") return simulate();
     test::chassis();
+    test::wheel_drive();
     test::remote_controls();
     test::arbitration();
     test::launcher_tests();
