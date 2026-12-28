@@ -1,21 +1,12 @@
-# RC27-R3
+# 在 R3 上改代码
 
-STM32H723 固件，使用 FreeRTOS、C++23 和 CMake。
+这套固件用 C++23、FreeRTOS 和 CMake，主控是 STM32H723。改 `APP/`、`BSP/`、`MODULE/` 或 `Algorithm/` 前，先读[代码约定](docs/coding_guide.md)，按里面的规则写。
 
-## 项目结构
+- 这台车用了哪些设备、任务怎么跑、机构怎么配合，都写在 `APP/`。
+- 串口、CAN、RS485 和内存布局放在 `BSP/`。设备驱动和其他可复用模块放在 `MODULE/`。这两层都不要依赖 `APP/`。
+- 通用数据结构和工具放在 `Algorithm/`。
+- 要改外设，用 CubeMX 打开 `RC27-TR2.ioc`，改完重新生成代码。不要手改 `.ioc`。把它和对应的生成文件一起提交。`Core/` 里有生成代码，`Drivers/` 和 `Middlewares/` 是第三方代码。
 
-- `APP/` 放对象实例、RTOS 任务和应用层业务逻辑。
-- `BSP/` 封装 UART、CAN、RS485 和内存布局等板级资源。
-- `MODULE/` 存放其余功能模块逻辑。
-- `Algorithm/` 存放通用数据结构和工具。
-- `RC27-TR2.ioc` 和 `Core/` 保存 CubeMX 配置及其生成代码，`Drivers/` 和 `Middlewares/` 保存第三方代码。
+每个提交只做一件事，有依赖的先提交被依赖的部分。标题写成 `type(scope): 中文摘要`，例如 `fix(chassis): 修正航向保持`。改动不属于某个模块时可省略 `scope`。
 
-## 开发约定
-
-- 修改 `APP/`、`BSP/`、`MODULE/` 或 `Algorithm/` 前，阅读并遵守 [编码指南](docs/coding_guide.md)。`BSP/` 和 `MODULE/` 不依赖 `APP/`。
-- 不要直接编辑 `*.ioc`。调整外设配置时，通过 CubeMX 修改并重新生成代码，将 `.ioc` 和对应的生成代码一起提交。
-
-## Git 惯例
-
-- 提交标题用 `type(scope): 中文摘要`，如 `fix(chassis): 修正航向保持`。无明确模块时可省略 `scope`。
-- 按功能拆分提交，按依赖顺序提交。提交前核对暂存区，保留无关改动。因调试临时新增的、用于监视的全局变量不合入 `main`。
+提交前看一遍 `git diff --cached`，保留工作区里其他人的改动。为了在调试器里看数临时加的全局变量，别合进 `main`。

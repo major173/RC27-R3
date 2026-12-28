@@ -1,95 +1,131 @@
-# 上下位机分工与 R3 UDP v1
+# 上位机怎么跟车通信
 
-[工程入口](../README.md) · [C++ 帧定义](../MODULE/host_comm/host_comm_protocol.hpp) · [Python UDP 接口](../host/r3_link.py) · [任务示例](../host/mission.py)
+**开车要一直发速度，拍两下球只下一个动作。** 电脑负责路线和朝向，每 10～20 ms 更新一次指令。夹爪什么时候松、推杆什么时候收、发射碰到光电门怎么换向，都交给主板每 1 ms 自己判断。主板每 5 ms 往回发一次状态。
 
-## 如何选用 TR2 的两种控制方式
+R3 沿用了 TR2 的网口和任务写法，包的内容已经换了。老 TR2 的 56/64 字节报文不能混用。两边按下面这两个文件对。
 
-本地 TR2 的 `origin/feature/auto-mission`（022804e）含分机构字段、夹爪预设步骤与单轴目标。`feature/auto-mission-passthrough`（e07d184）把 8 个轴目标、阀使能和阀状态交给上位机。两条分支都有参考价值。当前工程以后一条的固件框架为底，沿用 UDP、静态硬件绑定、遥控接管、下位机周期任务和设备驱动。
+- [C++ 收发结构和检查规则](../MODULE/host_comm/host_comm_protocol.hpp)
+- [Python 打包、解包和收发](../host/r3_link.py)
 
-底盘速度属于连续指令，适合上位机周期更新。拍球推杆、夹爪、发射双电机和回程必须按本车传感器事件切换，因此只接收一次动作请求。网络抖动不会直接延迟门信号的采集。任一环节的人工停止、离线和超时仍优先处理。
+## 先让电脑收到车上的数
 
-| 上位机负责 | 下位机负责 |
-| --- | --- |
-| 相机识别或定位，时间戳、目标筛选、相机到发射参考点外参 | CRSF 解码、IMU、两只光电门、两个伸缩限位、编码器、电机反馈与节点应答 |
-| 路径规划，世界速度变换为车体系速度，投篮前完成方向修正 | 三轮逆运动学、速度限幅、VESC 电转速换算、C610 速度控制 |
-| 选篮高、查实测表求目标机械 rpm，发独立动作号 | 判定许可、检查目标与实测状态，锁存本次转速，监控去程、减速、回程和停稳 |
-| 依据动作回执推进两次拍球、装球、瞄准、单投，记录落点和命中 | 按动作更新泵阀，验证节点的逻辑输出与超时配置，禁止重复执行，输出状态与原因 |
-
-当前提供 Python 参考端和任务函数。它们接收已求出的相对距离、角差和帧时间，没有接入某款相机、ROS 话题或场地定位设备。`Mission` 从已到达可投位置开始，提供小角度转向修正，跨场导航要由实际定位和规划系统提供。HWT101 单独不能算出到篮筐的水平距离。
-
-## 接入顺序
-
-1. 电脑配置 `192.168.10.10/24`，单个程序绑定 UDP 9002，向 `192.168.10.20:9001` 发包。板子向同一电脑的 9002 发送遥测。实时任务与只读监视器不能同时独占这个端口。板端只收指定 IP 和源端口。
-2. 新进程生成非零 session。每个报文递增 tx_seq，第一帧必须是全停。板子回显 session 后，发 RUN、零速度、无动作。建议 10～20 ms 更新一次。遥测目标周期 5 ms，控制周期 1 ms。Python 接口会排空短时积压并丢弃倒序、重复包，只交付最新有效反馈。
-3. 遥控在线，SA 释放，SE 自动，摇杆回中，先释放 SD 再按住。确认 mode = Auto。启动拍球须另给新动作号，发射还需要独立的操作确认。
-4. 心跳序号与动作号分离。需要重发时只增加 tx_seq，保持 action_id。下位机拒绝旧心跳和乱序帧，动作被拒也会消耗该号。正在执行时发无动作 RUN 表示继续心跳。更换为另一个新动作号会中止并报 Busy，不缓存第二个动作。
-5. 收到相同 session、相同 action_id、result = Done 才推进任务。Rejected 查看 fault 与 ready，纠正后用新号。Aborted 先解除许可排查，不自动续投。发 flags = 0、动作和速度全零可撤销自动请求。
-6. 150 ms 没有新的合格指令，自动模式停机。超时或重启后要重新同步。重复包不能延长有效期。上位机示例 100 ms 无新遥测也终止本次流程。遥控和 IMU 反馈有效期各约 50 ms。遥控接收机自身必须正确配置失控保护，持续发出的冻结摇杆值无法由纯串口超时识别。
-
-## 字段
-
-全部小端，float 为 IEEE 754 二进制 32 位。结构体按自然对齐排列，C++ 静态检查尺寸与关键偏移。R3 不兼容旧 TR2 的 56/64 字节报文。切换固件和主机需成对进行。
-
-### 下行 52 字节
-
-| 字节偏移 | 类型与字段 | 含义 |
+| 哪一端 | 固定 IP | 本地 UDP 端口 |
 | --- | --- | --- |
-| 0、2、3 | u16 head、u8 version、u8 flags | 0xA357，版本 1。bit0 RUN、bit1 有效观测、bit2 已人工或传感确认有球 |
-| 4、8 | u32 session、tx_seq | 会话和心跳号 |
-| 12、16 | u32 action_id、observation_id | 单次动作号、独立观测号。新图像才能更新观测号 |
-| 20、22、23 | u16 age_ms、u8 action、u8 reserved | 从采集到发包的年龄、动作枚举、保留零 |
-| 24、26 | u16 hoop_mm、u16 reserved2 | 篮高毫米。传球使用 0。保留零 |
-| 28、32、36 | f32 cmd_vx、cmd_vy、cmd_wz | 前正、左正、逆时针正，m/s、m/s、rad/s |
-| 40、44、48 | f32 range_m、yaw_error_rad、launch_rpm | 发射参考点到目标的水平距离、角误差、输出端机械转速 |
+| 电脑 | `192.168.10.10/24` | `9002` |
+| 主板 | `192.168.10.20/24` | `9001` |
 
-动作值为 0 无动作、1 收回寻内限位、2 伸出、3 单拍、4 双拍、5 装球并让位、6 投篮、7 传球。0 必须用动作号 0。传球与投篮共用往返机构，传球需自行提供经验证的传球转速和目标观测。传球不使用投篮标定表。
+配好电脑网卡，在仓库根目录运行下面这条。它只收不发，按 Ctrl+C 退出。
 
-### 上行 100 字节
-
-| 字节偏移 | 字段 | 含义 |
-| --- | --- | --- |
-| 0、2、3 | head、version、power | u16 0x53AC、u8 1、u8 使能配置。power 的 bit0～3 为底盘、伸缩、气路、发射 |
-| 4、8、12、16、20 | 五个 u32 | session、板端 tx_seq、最新有效 rx_seq、uptime_ms、action_id |
-| 24、26 | 两个 u16 | flags、ready，见下表 |
-| 28～31 | 四个 u8 | mode、phase、result、fault |
-| 32～35 | 四个 u8 | online、limits、bounces、air_state。bounces 记录最近一次拍球流程完成的命令周期数 |
-| 36、38、40、42 | 四个 u16 | 气路请求、节点逻辑电平、节点故障、通信看门狗 ms |
-| 44、48 | 两个 u32 | G1、G2 的累计中断次数。它们是原始事件，并非有效投篮次数 |
-| 52～71 | 五个 f32 | 前、左、右轮机械 rpm，发射 A/B 实测机械 rpm |
-| 72、76、80、84、88 | 五个 f32 | 双电机目标 rpm、行程 m、伸缩输出轴累计 rad、航向 rad、角速度 rad/s |
-| 92、96 | 两个 f32 | 最近一次有效 G1 时刻的两台电机反馈 rpm |
-
-| 字段 | 从 bit0 开始的顺序 |
-| --- | --- |
-| flags | 遥控在线、SE 自动、SA 暂停、SD 许可、摇杆接管、主机新鲜、气控回报合格、固定台架、气路点检 |
-| ready | 双电机在线且静止、原位门和编码器、伸缩避让及气路状态、车身静止、瞄准、确认有球、篮高和转速范围、本地允许 |
-| online | 前轮、左轮、右轮、伸缩、发射 A、发射 B、行程编码器、IMU |
-| limits | 内限位、外限位、去程门电平、回程门电平、已编译伸缩输入、已编译发射输入 |
-
-`ready = 0xFF` 表示八项发射条件均满足。Python 使用 `Ready.ALL` 表示这个值，独立台架确认前使用 `Ready.ALL & ~Ready.BALL`。`power` 仅表示编译许可，实际运行状态看 `mode` 与 `result`。
-
-[遥测生成](../APP/auto_mission/telemetry.cpp)使用当次反馈和仲裁后的目标，`tx_seq` 在网络任务发送前填写。`air_requested` 是仲裁请求，后续的 CAN 提交和气控节点检查仍可撤销输出。`air_actual` 来自节点回报。诊断 `CanTx` 时，查看 `robot::actuators` 的 `m_pending` 和 `m_failed`。位 0、1、2 分别对应 CAN1、CAN2、CAN3，`m_pending` 在单个周期内从使能集合逐步清零。具体枚举见 [robot_types.hpp](../APP/robot/robot_types.hpp) 与 [Python 解析器](../host/r3_link.py)。
-
-## 用上位机接口
-
-```python
-from r3_link import Link, Command
-from mission import Mission, Observation, ShotTable
-
-# points 来自同一篮高、同一机构的实测数据，距离升序。
-link = Link()
-plan = Mission(link.session, ShotTable(hoop_mm, points))
+```powershell
+python host/r3_link.py
 ```
 
-在上位机自己的定时器里保留最新的有效遥测和采集时间。使用 `time.monotonic()` 统一电脑时基。`start` 是开始两次拍球的按钮，`fire` 是最后的单投确认，按住不产生新触发。`ball` 是本次有球证据。
+能看到 `power=0` 说明收到了默认固件的回传。要跑任务或台架脚本，先关掉监视器，它占着 9002。自己写程序也要从 9002 发出去，板子会检查来源 IP 和端口。只把目的端口填成 9001，让系统随机选本地端口，主板会丢包。
+
+## 从上电到第一条动作
+
+1. 电脑生成一个非零 `session`。先发全停包 `Command()`，等主板回传同一个 `session`。没等到就继续发全停，每一包都要换新 `tx_seq`。
+2. 发带 RUN 的空指令，三个速度为零，`action` 和 `action_id` 都为零。此时把[遥控器](../MODULE/remote_controller/README.md)切到自动，SA 松开，摇杆回中，SD 先松再按住。看到 `mode=Auto` 才能下动作。
+3. 要连拍两次，发 `DoubleDribble`，例如 `action_id=1`。回包丢了就重发同一个动作号。收到同一会话的 `#1 Done` 且 `bounces=2`，再发 `#2 Load`。`bounces` 数的是程序走完的拍球周期。球到底有没有落地还要看实物。
+4. 装球、让位做完，电脑用新图像对准篮筐，查[投篮表](shooting.md)。等车停稳、有球、`ready=0xFF`，再由操作员确认，发 `#3 Shoot`。收到这一次的 `Running` 后，只需继续发无动作的 RUN 心跳。等 `#3 Done` 才算机构回到原位。
+5. 退出自动流程时发全停包，再关闭连接。若已经用摇杆接管，停车要靠遥控器松 SD 或按 SA。
+
+最容易写错的是把每个包都当成新动作。假设 `tx_seq=41` 的双拍没等到回包，下一包用 `tx_seq=42`，`action_id` 仍然是 1。图像也是一样的道理，同一张图重发十次，`observation_id` 仍然只有一个，`age_ms` 要随时间增加。
+
+| 看到什么 | 怎么处理 |
+| --- | --- |
+| `Rejected` | 看 `fault` 和 `ready`。被拒的编号已经用掉，排查后要用新编号 |
+| `Busy` | 机构还在动又收到了新动作，当前动作中止。主板不会替你排下一条 |
+| `Aborted` | 松 SD，检查机构停在哪、为什么停。不要靠重发旧动作让它接着走 |
+| `LinkLost` | 查同一会话里有没有持续收到递增的心跳。换会话或超时以后重新从全停开始 |
+| 电脑看见上一条 `Done` | 先对 `session` 和 `action_id`。旧动作的完成回报不能推进当前任务 |
+
+同一会话只收更新的 32 位序号，允许自然回绕。旧会话还在线且持有 RUN 时，新会话不能抢走控制权。重复包和乱序包都不会刷新计时。
+
+主板 150 ms 没收到合格的新指令就会在自动模式停机。Python 的 `Mission` 同步后 100 ms 没收到新回传就结束任务。遥控和 IMU 的有效期各约 50 ms。
+
+## 接自己的相机和操作界面
+
+[mission.py](../host/mission.py) 从车已经到投篮位置开始。它会做两次拍球、装球、转向微调和一次投篮。定位、场地导航、识筐、相机到发射点的坐标换算，都还要上位机自己提供。单靠车上的 IMU 算不出离筐多远。
+
+在 `host/` 下导入下面的类。`points` 用同一篮高、同一机构实测的 `(距离米, 机械转速)`，至少两个点，按距离严格递增。`run` 里的 `inputs` 由你的应用每 10～20 ms 提供一组输入。定义这个函数不会连车，实际调用时会发指令。
 
 ```python
-# 每个周期更新，不要将同一张图的时间和帧号改成当前时间。
-report = link.receive(timeout=0.01)
-if report is not None:
-    last_report = report
-cmd = plan.step(now, last_report, observation, start=start, ball=ball, fire=fire, cancel=cancel)
-link.send(cmd)
+import time
+from mission import Mission, Observation, ShotTable, Stage
+from r3_link import Command, Link
+
+
+def run(hoop_mm, points, inputs):
+    table = ShotTable(hoop_mm, points)
+    link = Link()
+    plan = Mission(link.session, table)
+    last = None
+    try:
+        for obs, start, ball, fire, cancel in inputs:
+            report = link.receive(timeout=0.0)
+            if report is not None:
+                last = report
+            cmd = plan.step(time.monotonic(), last, obs, start=start,
+                            ball=ball, fire=fire, cancel=cancel)
+            link.send(cmd)
+            if plan.stage in (Stage.DONE, Stage.STOPPED):
+                return plan.stage, plan.reason
+    finally:
+        try:
+            link.send(Command())
+        finally:
+            link.close()
 ```
 
-循环开始前将 `last_report` 设为 None，`now` 在本次收包后取 `time.monotonic()`。观察对象为 `Observation(frame, captured, range_m, yaw_error_rad)`，没有可靠测量时传 None。退出前在 finally 内发送 `Command()` 并关闭 socket。这个片段展示接入位置，完整的无硬件运行例见 [test_end_to_end](../tests/test_host.py)。严禁将测试表用到实车。
+每轮要按时给 `inputs` 一组数据，等不到相机也要发心跳。`obs` 填 `Observation(frame, captured, range_m, yaw_error_rad)`，没有可靠目标就传 `None`。`captured` 用和 `time.monotonic()` 一致的秒数，取拍摄时间。扣掉安装偏角后，目标偏左为正。`Mission` 接受的图像最多 75 ms，发射重发仍按原图计时，超过 80 ms 或失去有球确认就终止。
+
+`start` 和 `fire` 都要有一次新的按下，提前按住不会等条件齐了自己启动。`ball` 表示本次确有球，`cancel` 随时取消。整套 `Mission` 要求四组输出都启用，一次会话只跑一轮。动作等待满 10 秒还没完成，这个示例就会退出，原因记在 `plan.reason`。想先在电脑上走通这段，直接看 [`test_end_to_end`](../tests/test_host.py)，里面的模拟参数别带到车上。
+
+## 抓包对照
+
+以下是 UDP v1，偏移从 0 开始。多字节数都用小端，`u8/u16/u32` 是无符号整数，`f32` 是 IEEE 754 单精度浮点数。表里的字段名按 C++ 写。
+
+### 电脑发给主板，52 字节
+
+| 偏移 | 类型 | 字段 | 填什么 |
+| --- | --- | --- | --- |
+| 0、2、3 | u16、u8、u8 | `head`、`version`、`flags` | `0xA357`，版本 1。bit 0 运行、bit 1 观测有效、bit 2 确认有球 |
+| 4、8 | u32 × 2 | `session`、`tx_seq` | 会话号、电脑发包序号 |
+| 12、16 | u32 × 2 | `action_id`、`observation_id` | 动作号、图像编号 |
+| 20、22、23 | u16、u8、u8 | `age_ms`、`action`、`reserved` | 图像年龄、动作编号、填零 |
+| 24、26 | u16 × 2 | `hoop_mm`、`reserved2` | 篮高毫米、填零。传球的篮高填 0 |
+| 28、32、36 | f32 × 3 | `cmd_vx`、`cmd_vy`、`cmd_wz` | 车体前、左、逆时针为正，单位 m/s、m/s、rad/s |
+| 40、44、48 | f32 × 3 | `range_m`、`yaw_error_rad`、`launch_rpm` | 水平距离、水平偏角、输出轴目标转速 |
+
+动作编号从 0 到 7 依次是无动作、收回、伸出、单拍、双拍、装球并让位、投篮、传球。无动作用 `action_id=0`，其余动作必须用非零号。传球也走同一个往返机构，目标观测和转速要单独准备，别直接套投篮表。
+
+全停包的 `flags`、动作、动作号和速度都填零。有效观测要带非零图像编号和正距离。协议允许的速度绝对值上限是平移每轴 5 m/s、自转 10 rad/s，距离 0～30 m，偏角绝对值不超过 3.142 rad，转速 0～2800 rpm。实车受[机构配置](../APP/robot/robot_config.hpp)进一步限制。
+
+### 主板回给电脑，100 字节
+
+| 偏移 | 类型 | 字段 | 看什么 |
+| --- | --- | --- | --- |
+| 0、2、3 | u16、u8、u8 | `head`、`version`、`power` | `0x53AC`，版本 1，编译时启用的输出组 |
+| 4、8、12 | u32 × 3 | `session`、`tx_seq`、`rx_seq` | 会话号、主板发包序号、主板最新接受的电脑发包序号 |
+| 16、20 | u32 × 2 | `uptime_ms`、`action_id` | 主板运行时间、当前回报的动作号 |
+| 24、26 | u16 × 2 | `flags`、`ready` | 遥控和运行状态、发射条件 |
+| 28～31 | u8 × 4 | `mode`、`phase`、`result`、`fault` | 模式、阶段、结果、原因 |
+| 32～35 | u8 × 4 | `online`、`limits`、`bounces`、`air_state` | 设备在线、限位、拍球周期数、节点状态 |
+| 36、38、40、42 | u16 × 4 | `air_requested`、`air_actual`、`air_faults`、`air_timeout_ms` | 主板请求、节点逻辑输出、节点故障、节点通信超时 |
+| 44、48 | u32 × 2 | `gate_out_count`、`gate_home_count` | G1、G2 累计中断次数，不能当投篮次数 |
+| 52、56、60 | f32 × 3 | `wheel_rpm` | 前、左、右轮转速 |
+| 64、68 | f32 × 2 | `launch_rpm` | 发射 A、B 实测转速 |
+| 72、76、80 | f32 × 3 | `target_rpm`、`travel_m`、`reach_rad` | 发射目标转速、行程米、伸缩输出轴累计弧度 |
+| 84、88 | f32 × 2 | `yaw_rad`、`gyro_rad_s` | 航向角、角速度 |
+| 92、96 | f32 × 2 | `gate_rpm` | 本次有效过 G1 时两台电机的反馈转速 |
+
+| 字段 | 从 bit 0 开始，依次表示 |
+| --- | --- |
+| `power` | 底盘、伸缩、气路、发射 |
+| `flags` | 遥控在线、SE 自动、SA 暂停、SD 按住、摇杆接管、上位机指令未超时、气控回报合格、固定台架、气路点检 |
+| `ready` | 双电机停稳、在原位、机构让位、车身静止、瞄准、有球、篮高距离转速合格、本地允许。[每一位的判法](shooting.md) |
+| `online` | 前轮、左轮、右轮、伸缩、发射 A、发射 B、行程编码器、IMU |
+| `limits` | 内限位、外限位、G1 电平、G2 电平、已配置伸缩输入、已配置光电门 |
+
+Python 里的 `wheels`、`launch`、`yaw`、`gyro` 分别对应上表的 `wheel_rpm`、`launch_rpm`、`yaw_rad`、`gyro_rad_s`。模式和故障编号查 [robot_types.hpp](../APP/robot/robot_types.hpp)，状态位在哪儿填查 [telemetry.cpp](../APP/auto_mission/telemetry.cpp)。`tx_seq` 在网络任务发包前才填。气路请求发出去之前还要过 CAN 发送检查和[节点检查](../MODULE/air_ctrl/README.md)，所以请求和回读可能不一样。
