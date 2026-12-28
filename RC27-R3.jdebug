@@ -1,0 +1,11 @@
+// Ozone 3.50a, CMSIS-DAP via OpenOCD. Launch the server separately.
+void OnProjectLoad(void) {
+  Project.SetDevice("STM32H723ZG");
+  Project.SetHostIF("GDB_Server", "127.0.0.1:3333");
+  Project.SetTargetIF("SWD");
+  Project.SetTIFSpeed("2 MHz");
+  Project.SetOSPlugin("FreeRTOSPlugin_Cortex-M");
+  Project.AddSvdFile("$(InstallDir)/Config/CPU/Cortex-M7F.svd");
+  File.Open("$(ProjectDir)/build/Debug/RC27-R3.elf");
+  Util.LogHex("R3 ELF base ", Elf.GetBaseAddr());
+}

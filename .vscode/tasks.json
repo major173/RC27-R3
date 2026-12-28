@@ -1,0 +1,107 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "type": "process",
+            "command": "cmake",
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": "$gcc",
+            "label": "R3 Configure Debug",
+            "args": [
+                "--preset",
+                "Debug"
+            ],
+            "hide": true
+        },
+        {
+            "type": "process",
+            "command": "cmake",
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": "$gcc",
+            "label": "R3 Build Debug ELF",
+            "args": [
+                "--build",
+                "--preset",
+                "Debug",
+                "--parallel",
+                "8"
+            ],
+            "dependsOn": "R3 Configure Debug",
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            }
+        },
+        {
+            "type": "process",
+            "command": "cmake",
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": "$gcc",
+            "label": "R3 Configure Release",
+            "args": [
+                "--preset",
+                "Release"
+            ],
+            "hide": true
+        },
+        {
+            "type": "process",
+            "command": "cmake",
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": "$gcc",
+            "label": "R3 Build Release ELF",
+            "args": [
+                "--build",
+                "--preset",
+                "Release",
+                "--parallel",
+                "8"
+            ],
+            "dependsOn": "R3 Configure Release",
+            "group": {
+                "kind": "build",
+                "isDefault": false
+            }
+        },
+        {
+            "label": "R3 OpenOCD (CMSIS-DAP / SWD)",
+            "type": "process",
+            "command": "cmake",
+            "args": [
+                "-P",
+                "tools/openocd.cmake"
+            ],
+            "problemMatcher": [],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "presentation": {
+                "panel": "dedicated",
+                "reveal": "always"
+            }
+        },
+        {
+            "label": "R3 Offline Tests",
+            "type": "process",
+            "command": "cmake",
+            "args": [
+                "-P",
+                "tools/check.cmake"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "dependsOn": "R3 Build Debug ELF",
+            "group": "test",
+            "problemMatcher": "$gcc"
+        }
+    ]
+}

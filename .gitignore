@@ -1,0 +1,14 @@
+MDK-ARM
+MXTmpFiles/
+build/
+CMakeUserPresets.json
+.settings
+.idea/
+.run/
+CLAUDE.md
+*.jdebug.user
+*.bat
+__pycache__/
+*.pyc
+*.jdebug.user.*
+*.log
