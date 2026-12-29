@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 调试 | **R3 Build Debug ELF**，也可以按 Ctrl+Shift+B | `build/Debug/RC27-R3.elf` |
 | 编译 Release | **R3 Build Release ELF** | `build/Release/RC27-R3.elf` |
-| 不接板跑一遍 | **R3 Offline Tests** | 先编译 Debug，再跑电脑上的控制逻辑和 ARM 文件检查 |
+| 不接板跑一遍 | **R3 Offline Tests** | 编译 Debug，跑控制逻辑和 ARM 检查，生成 `build/tests/mission.html` |
 | 连接 DAPLink | **R3 OpenOCD (CMSIS-DAP / SWD)** | 启动 OpenOCD，保留终端给 Ozone 用 |
 
 找不到任务，先看打开的文件夹里有没有 [.vscode/tasks.json](../.vscode/tasks.json)。编译用 CMake、Ninja 和 Arm GNU。跑测试还要 Python 3.10 以上，以及能给电脑本机编译 C++23 的 g++。如果找不到它，把 `CXX` 指到本机的 g++。交叉编译器 `arm-none-eabi-g++` 生成的程序没法直接在电脑上跑。
@@ -33,15 +33,19 @@ cmake --build --preset Release --parallel 8
 - [check.py](../tests/check.py) 在电脑上编译车上的控制代码，跑 C++ 检查和 Python 测试。包括[发射过门和停稳](../tests/launcher_tests.cpp)、[三路 CAN 发晚了怎么办](../tests/actuator_tests.cpp)、[UDP 本机回环和气控 CRC](../tests/test_host.py)。其中[模拟器](../tests/simulator.cpp)直接交换 52 字节和 100 字节的包，不往车上发。
 - [check_arm.py](../tests/check_arm.py) 需要先编好 Debug。它查 ELF 的向量表、符号、调试信息和内存段，还在临时副本里检查缺引脚时能否挡住编译，以及补上模拟配置后相关代码能否通过语法检查。不会生成一份带假引脚的可烧录固件。
 
-两次拍球、装球、投篮跑到了哪一步，查 `build/tests/mission_trace.txt`。例如一次模拟回放的末尾有这几行。
+跑完双击 `build/tests/mission.html` 看带导航的[网页回放](../host/README.md)。[这组测试](../tests/test_upper.py)用模拟的 ROS 消息和时钟调用实际的桥接代码，对端运行 C++ 主控逻辑。它不启动 ROS 2 中间件，不连实车。里程计和输入超时另见[三轮测试](../tests/test_odometry.py)和[控制测试](../tests/test_control.py)。
+
+只看原地双拍、装球、投篮的回执，查 `build/tests/mission_trace.txt`。模拟器里的传动和速度跟随是理想值。下面是一次测试的末尾。
 
 ```text
-2950 ms  SHOOT     BRAKE        RUNNING   #3 bounces=2 air=000 gates=(1,0) NONE
-2980 ms  SHOOT     STOPPING     RUNNING   #3 bounces=2 air=000 gates=(1,1) NONE
-3010 ms  SHOOT     IDLE         DONE      #3 bounces=2 air=000 gates=(1,1) NONE
+2950 ms  SHOOT     OUTWARD      RUNNING   #3 bounces=2 air=000 gates=(0,0) NONE
+3150 ms  SHOOT     BRAKE        RUNNING   #3 bounces=2 air=000 gates=(1,0) NONE
+3180 ms  SHOOT     RETURN       RUNNING   #3 bounces=2 air=000 gates=(1,0) NONE
+4430 ms  SHOOT     STOPPING     RUNNING   #3 bounces=2 air=000 gates=(1,1) NONE
+4460 ms  SHOOT     IDLE         DONE      #3 bounces=2 air=000 gates=(1,1) NONE
 ```
 
-先看 `#3`，三行是同一次投篮。`gates` 从 `(1,0)` 变成 `(1,1)`，说明回程门也触发了。还要再等两台电机停稳，才有最后的 `DONE`。Python 里写的 `BRAKE` 对应 C++ 的 `ReverseWait`。这几行的毫秒数只属于模拟器。
+先看 `#3`，这五行是同一次投篮。`gates` 从 `(0,0)` 变成 `(1,0)`，说明去程门触发了。回程门触发后变成 `(1,1)`，还要再等两台电机停稳，才有最后的 `DONE`。Python 里写的 `BRAKE` 对应 C++ 的 `ReverseWait`。这几行的毫秒数只属于模拟器。
 
 ## Ozone 里看什么
 
