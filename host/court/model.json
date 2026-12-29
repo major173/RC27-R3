@@ -1,0 +1,24 @@
+{
+  "units": "m, deg",
+  "field": {
+    "length": 15.0, "width": 8.0, "fence": 0.05, "fence_height": 0.10,
+    "line": 0.05, "arc": 3.10, "paint": 2.50,
+    "board_offset": 0.60, "board_width": 1.80, "board_height": 1.05, "board_bottom": 2.28,
+    "rim_offset": 1.0, "rim_height": 2.43, "rim_diameter": 0.45, "ball_diameter": 0.245
+  },
+  "robot": {
+    "guard": 0.40, "envelope": 0.60, "wheel_radius": 0.10, "wheel_arm": 0.30, "height": 1.48,
+    "release_forward": 0.28, "release_left": 0.0, "release_height": 1.20,
+    "pitch_deg": 55.0, "mount_deg": 0.0
+  },
+  "pose": {"x": 10.20, "y": 4.0, "yaw_deg": 0.0},
+  "attack": "right",
+  "station_radius": 3.80,
+  "margin": 0.10,
+  "assumptions": {
+    "field": "中国竞技赛 V4，细部用 ABU 附图 2、3。场地左下内角为原点。线宽以中心线两侧各半计。",
+    "survey": "rim_offset 为估值。弧心暂与篮心重合。board_bottom 为示意，非测量值。更换场地必须复测。",
+    "robot": "guard 和 envelope 为护身和伸展外廓的保守半径。wheel_radius 和 wheel_arm 取自仿真。车高和全部出手参数仅为示例。",
+    "margin": "0.10 m 为演示预留量，不能替代实地定位误差、场地偏差和停车滑移的测量。"
+  }
+}
