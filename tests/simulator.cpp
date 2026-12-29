@@ -1,6 +1,8 @@
 #include "actuators.hpp"
 #include "test_support.hpp"
 
+#include <algorithm>
+
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
@@ -48,6 +50,8 @@ private:
 
     void sample(Inputs& in) const {
         auto& fb = in.sensors;
+        // 理想轮速跟随，用上一周期的输出验证反馈顺序和停车判据。
+        fb.wheels = m_rig.out.wheels;
         fb.tx_failed = !m_tx.tx_ok();
         fb.launch_ms.fill(in.now);
         fb.air.status_ms = fb.air.info_ms = in.now;
@@ -58,17 +62,18 @@ private:
             limits.inner = m_reach_rad_s > 0;
             limits.outer = !limits.inner;
         }
-        if (m_launch_rpm > 0 && !limits.gate_out) {
-            limits.gate_out = true;
-            limits.gate_home = false;
-            ++limits.out_count;
-            fb.travel_m = test::kSim.launch.end_m;
-        } else if (m_launch_rpm < 0 && !limits.gate_home) {
-            limits.gate_out = false;
-            limits.gate_home = true;
-            ++limits.home_count;
-            fb.travel_m = test::kSim.launch.home_m;
-        }
+        // 虚拟传动每转走 0.16 m，只让测试覆盖去程、过门、制动和回程，不预测实车球速。
+        constexpr auto& cfg = test::kSim.launch;
+        constexpr float kTravelPerRev = 0.16f;
+        fb.launch.fill(m_launch_rpm);
+        const float step = m_launch_rpm * kTravelPerRev / 60'000;
+        fb.travel_m = std::clamp(fb.travel_m + step, cfg.home_m, cfg.end_m);
+        const bool out = fb.travel_m >= cfg.end_m;
+        const bool home = fb.travel_m <= cfg.home_m;
+        if (out && !limits.gate_out) ++limits.out_count;
+        if (home && !limits.gate_home) ++limits.home_count;
+        limits.gate_out = out;
+        limits.gate_home = home;
     }
 
     test::Rig m_rig;
