@@ -1,18 +1,22 @@
 # R3 上位机
 
-想看一次双拍、装球和投篮是怎么接起来的，先跑回放。想核对车上的线，只开监视。两种方式都不会给主板发控制包。
+## 打开工作台
 
-## 不接车先跑一次
+在 VS Code 里运行 **R3 Workbench**，浏览器会自动打开。以后双击 **`build/court/index.html`** 就行。拷到另一台电脑也只需要这一个文件。生成时会带上已有的 `build/tests/mission.json`。离线文件不连接主板。
 
-选场地坐标、算出手距离或做导航底图，运行 `python host/field.py`，打开 `build/court/R3-court.html`。默认选国赛 2.43 m，调现有训练筐时切到 2.40 m。[场地和试投说明](court/README.md)里有换尺寸、导出地图和填写标定表的步骤。
+也可以从仓库根目录运行 `python host/upper.py`，打开[本机工作台](http://127.0.0.1:8765/)。不带参数时只提供同一个网页，不收发主板数据。用 `--model host/court/model.local.json` 可以加载自己保存的模型。网页模型只用于显示和计算，不会改实车参数。
 
-在 VS Code 运行 **R3 Offline Tests**，或者在仓库根目录运行下面这行。需要 Python 3.10 以上和本机的 C++23 编译器，找不到编译器时看[测试说明](../docs/validation.md)。
+在“投篮选点”里调车的位置、朝向和篮高，切到“三维场景”看效果。默认选国赛 2.43 m，调工作室训练筐时切到 2.40 m。路线长度和避障间隙看“导航测距”，七段运球路线看“技能运球”。换尺寸、导出地图和填写标定表的步骤见[场地和试投说明](court/README.md)。
+
+## 看一轮任务回放
+
+切到“任务回放”就能看已有数据，也能导入另一份 `mission.json`。想重新模拟一轮，运行 **R3 Offline Tests** 或下面这行命令。需要 Python 3.10 以上和本机的 C++23 编译器，找不到编译器时看[测试说明](../docs/validation.md)。
 
 ```powershell
 python tests/check.py
 ```
 
-双击 `build/tests/mission.html`。脚本、样式、数据全在里面，拷走这一个文件就能看。也可以运行 `python host/upper.py`，打开 [127.0.0.1:8765](http://127.0.0.1:8765/)。
+跑完会更新 `build/tests/mission.json`，并重建 `build/court/index.html`。刷新离线工作台，或在已打开的工作台里直接导入新的 JSON 文件。
 
 - 点“导航”，按几次下一帧。模拟车往前走，前轮接近零，左轮负转，右轮正转。
 - 点“双拍”。两次推球、接球都走完后，拍球周期才到 2。主板靠动作计时，没装能确认篮球落地的传感器。
@@ -23,13 +27,13 @@ python tests/check.py
 
 ## 只看实车
 
-电脑网卡按[网口说明](../docs/protocol.md)设置成 `192.168.10.10/24`，只留一个程序占用 UDP 9002。在仓库根目录运行。
+电脑网卡按[网口说明](../docs/protocol.md)设置成 `192.168.10.10/24`，只留一个程序占用 UDP 9002。如果前面启动了默认工作台，先在终端按 Ctrl+C 结束它，再从仓库根目录启动监视服务。
 
 ```powershell
 python host/upper.py monitor
 ```
 
-浏览器打开同一个本机地址。默认只监听 `127.0.0.1`，端口被占可以加 `--port 8780`。网页没有发动作的接口，关闭网页也不会停掉后台程序。回传中断或主板控制快照超过 100 ms 没更新，网页隐藏旧数据。结束时在终端按 Ctrl+C。
+打开或刷新[本机工作台](http://127.0.0.1:8765/)，切到“实车监视”。默认只监听 `127.0.0.1`，端口被占可以加 `--port 8780`。监视模式只收不发。回传中断或主板控制快照超过 100 ms 没更新，网页会隐藏旧数据。关网页不会停掉后台程序，结束时在终端按 Ctrl+C。
 
 第一次接三台 C620，先保持动力关闭。逐个转轮，看网页里前、左、右轮的顺序和符号。查发射时看 G1、G2 电平和累计次数。看不懂哪一项挡住了发射，查[八项条件](../docs/shooting.md)。
 
@@ -98,8 +102,8 @@ target_pub.publish(msg)
 
 ## 想改哪一层
 
-- [field.py](field.py) 生成场地文件。[court.py](rc_mission/court.py) 算投篮点、出手偏移和地图坐标。修改这里不会改变实车控制。
+- [field.py](field.py) 生成离线工作台和场地文件。[court.py](rc_mission/court.py) 算投篮点、出手偏移和地图坐标。修改这里不会改变实车控制。
 - [upper.py](upper.py) 选运行方式，管理网口和网页的生命周期。
 - [ros_bridge.py](rc_mission/ros_bridge.py) 接话题，每 10 ms 收反馈、问任务要命令，再交给 [r3_link.py](r3_link.py) 打包。
 - [control.py](rc_mission/control.py) 核对会话、按键、帧号和超时。[mission.py](mission.py) 决定下一步该做什么。
-- [odometry.py](rc_mission/odometry.py) 做三轮反解。[web_server.py](rc_mission/web_server.py) 和[网页](rc_mission/web/index.html)只负责显示。
+- [odometry.py](rc_mission/odometry.py) 做三轮反解。[workbench.py](rc_mission/workbench.py) 把场地、三维和遥测放进同一页。[web_server.py](rc_mission/web_server.py) 提供本机工作台和只读数据接口。
