@@ -4,18 +4,12 @@ from __future__ import annotations
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-from pathlib import Path
 from threading import Thread
 import time
 
 from r3_link import Command, Telemetry
 
-WEB = Path(__file__).with_name("web")
-FILES = {
-    "/": ("index.html", "text/html"),
-    "/style.css": ("style.css", "text/css"),
-    "/app.js": ("app.js", "text/javascript"),
-}
+from . import workbench
 
 
 def telemetry_data(t: Telemetry) -> dict:
@@ -24,18 +18,6 @@ def telemetry_data(t: Telemetry) -> dict:
     for key in ("mode", "phase", "result", "fault"):
         data[key] = getattr(t, key).name
     return data
-
-
-def replay_page(frames: list) -> str:
-    """把回放数据和网页装到一个文件里，离开开发电脑也能看。"""
-    page = (WEB / "index.html").read_text(encoding="utf-8")
-    css = (WEB / "style.css").read_text(encoding="utf-8")
-    js = (WEB / "app.js").read_text(encoding="utf-8")
-    data = json.dumps(frames, ensure_ascii=False, allow_nan=False).replace("<", r"\u003c")
-    page = page.replace('<link rel="stylesheet" href="/style.css">', f"<style>{css}</style>")
-    page = page.replace('<script src="/app.js" defer></script>', "")
-    inline = f'<script type="application/json" id="frames">{data}</script><script>{js}</script>'
-    return page.replace("</body>", inline + "</body>")
 
 
 class State:
@@ -51,7 +33,7 @@ class State:
         self._sample = (t, stage, reason, command)
 
     def snapshot(self, now: float) -> dict:
-        if self.replay:
+        if self.source == "replay" and self.replay:
             return dict(self.replay[0], source="replay", fresh=True, age_ms=0)
         t, stage, reason, command = self._sample
         return {
@@ -65,8 +47,17 @@ class State:
         }
 
 
-def serve(state: State, port: int) -> ThreadingHTTPServer:
-    replay = json.dumps(state.replay, ensure_ascii=False, allow_nan=False).encode() if state.replay else None
+def serve(state: State, port: int, model: dict | None = None) -> ThreadingHTTPServer:
+    # 仅页面使用录制文件。实车状态和 /api/state 始终取自当前会话。
+    frames = state.replay if state.source == "replay" else workbench.load_recording()
+    html = workbench.page(model or workbench.load_model(), frames or [], source=state.source)
+    files = {
+        "/": ("text/html", html.encode()),
+        "/style.css": ("text/css", workbench.styles().encode()),
+        "/app.js": ("text/javascript", workbench.scripts().encode()),
+    }
+    if state.source == "replay" and frames:
+        files["/api/replay"] = ("application/json", json.dumps(frames, ensure_ascii=False, allow_nan=False).encode())
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -74,11 +65,8 @@ def serve(state: State, port: int) -> ThreadingHTTPServer:
             content_type = "application/json"
             if path == "/api/state":
                 body = json.dumps(state.snapshot(time.monotonic()), ensure_ascii=False, allow_nan=False).encode()
-            elif path == "/api/replay" and replay is not None:
-                body = replay
-            elif path in FILES:
-                name, content_type = FILES[path]
-                body = (WEB / name).read_bytes()
+            elif path in files:
+                content_type, body = files[path]
             else:
                 self.send_error(404)
                 return

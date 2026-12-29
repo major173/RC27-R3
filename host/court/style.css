@@ -9,17 +9,8 @@ button:active{transform:translateY(1px)}
 button[aria-pressed=true],.primary{color:white; background:#105e5c; border-color:var(--sea)}
 button:focus-visible,input:focus,select:focus{outline:2px solid #f3945d; outline-offset:2px}
 button:disabled{opacity:.5}
-header{background:white;border-bottom:1px solid var(--edge)}
-.wrap{width:min(1392px,96%); margin:auto}
-.top,.bar,.flex,nav,.mapHead,.legend,.pose,h2,.numbers{display:flex;align-items:center;gap:10px}
-.top{padding:15px 0}
-h1{font-size:21px; margin-right:auto}
-small{font-size:13px; font-weight:400; color:var(--muted)}
-h1 small{font-size:16px; border-left:1px solid var(--edge); margin-left:8px; padding-left:12px}
-.tag{background:#fef0e6; color:var(--rust); padding:5px 9px; border-radius:6px; font-size:13px}
-.bar{margin:17px 0;flex-wrap:wrap}
-nav{margin-right:auto; gap:4px; padding:4px;background:#dfe7e8; border-radius:11px}
-nav button{font-weight:600; border-color:transparent; background:transparent}
+.flex,.mapHead,.legend,.pose,h2,.numbers{display:flex;align-items:center;gap:10px}
+small{font-size:13px;font-weight:400;color:var(--muted)}
 label{font-size:13px; color:var(--muted)}
 select{font-size:14px; margin-left:4px; color:#183638}
 .layout{display:grid;grid-template-columns:minmax(0,2.36fr) minmax(345px,1fr); gap:16px}
@@ -62,25 +53,19 @@ summary{font-weight:600; font-size:14px}
 #segments{margin:12px 0;max-height:305px;overflow:auto}
 #segments button{display:flex;justify-content:space-between; width:100%;margin-bottom:5px;font-size:14px}
 #segments small{font-variant-numeric:tabular-nums}
-footer{border-top:1px solid var(--edge);padding:16px 0 28px;line-height:1.8}
-a{color:var(--sea);margin-right:18px;display:inline-block}
+.rule-note{border-top:1px solid var(--edge);padding:16px 0 28px;line-height:1.8}
+.rule-note a{color:var(--sea);margin-right:18px;display:inline-block}
 @media(max-width:990px){
   .layout{grid-template-columns:minmax(0,1fr)}
-  aside{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+  #courtView aside{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
   #sideView{margin-bottom:14px}
   .legend{font-size:12px}
 }
 @media(max-width:700px){
-  .wrap{width:94%}
-  .top,.bar{gap:7px;flex-wrap:wrap}
-  h1{font-size:18px}h1 small{font-size:13px}
-  .top svg{width:28px}.top .tag{display:none}
   button,select{font-size:13px;padding:7px}
-  nav{width:100%;justify-content:space-around}nav button{flex:auto}
-  .bar{justify-content:space-between}
   .sheet,.pose{padding:12px}
   .pose{flex-wrap:wrap;gap:8px}.pose label:not(.toggle){flex-basis:28%}
-  aside{display:block}
+  #courtView aside{display:block}
   .legend{gap:6px 10px}
   .mapHead{gap:3px}
   #hint,#mapNote{display:block;width:100%;font-size:12px}

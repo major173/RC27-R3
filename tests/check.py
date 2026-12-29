@@ -38,3 +38,6 @@ if __name__ == "__main__":
     suite = unittest.defaultTestLoader.discover(str(ROOT / "tests"))
     if not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful():
         raise SystemExit(1)
+    # 仿真只更新回放和工作台，保留已经填写的试投表及其他导出文件。
+    from field import DEFAULT_OUT, load_model, write_workbench
+    write_workbench(load_model(), DEFAULT_OUT)

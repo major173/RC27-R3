@@ -1,237 +1,31 @@
-<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>R3 篮球车 · 三维预览</title>
-<style>
-* { box-sizing: border-box; }
-:root { color: #153f44; font: 15px/1.5 system-ui, "Microsoft YaHei", sans-serif; }
-body { margin: 0; display: flex; flex-direction: column; min-height: 100vh; min-height: 100dvh; background: #f7f9fa; }
-header, footer, .controls, nav, .title, dl { display: flex; align-items: center; gap: 12px; }
-header, footer, .controls { justify-content: space-between; padding: 16px 3.5vw; flex-wrap: wrap; }
-header { border-bottom: 1px solid #d6e3e4; background: white; }
-h1 { font-size: 20px; margin: 0; letter-spacing: .03em; }
-dl, dd, p { margin: 0; }
-dl { gap: 3vw; font-variant-numeric: tabular-nums; }
-dt, .hint, footer { font-size: 13px; color: #506a6e; }
-dd { font-size: 17px; font-weight: 650; }
-main { display: flex; flex-direction: column; flex: 1; background: radial-gradient(#a3b8bc45 1px,transparent 1px) center/22px 22px, radial-gradient(ellipse,#fff,#eef4f4); }
-.controls { padding-bottom: 0; }
-nav { gap: 3px; padding: 4px; background: white; border: 1px solid #dae5e5; border-radius: 13px; }
-button { color: inherit; background: transparent; border: 0; border-radius: 9px; cursor: pointer; font: inherit; font-weight: 550; padding: 8px 16px; }
-button:hover { background: #e8f0f1; }
-button[aria-pressed=true] { background: #10565a; color: white; }
-#scene { position: relative; flex: 1; min-height: 350px; overflow: hidden; }
-canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; filter: drop-shadow(0 14px 11px #26404628); }
-canvas:active { cursor: grabbing; }
-#marker { position: absolute; pointer-events: none; transform: translate(-50%, -100%); padding: 4px 10px; background: #104b50; color: white; border-radius: 8px; font-weight: 650; font-size: 13px; }
-#marker:after { content:""; position:absolute; left:50%; top:100%; margin-left:-5px; border:5px solid transparent; border-top-color:#104b50; }
-#arrow { color: #ffab62; display: inline-block; font-size: 18px; margin-left: 6px; line-height: 1; }
-#zoom { position: absolute; right: 3.5vw; bottom: 16px; box-shadow: 0 4px 12px #273d4010; }
-#zoom button { font-size: 20px; width: 40px; height: 40px; padding: 0; }
-#failure { position: absolute; top: 42%; padding: 0 12%; width: 100%; text-align: center; color: #9a4009; }
-footer { border-top: 1px solid #dbe7e8; background: white; }
-strong { color: #a74712; margin-right: 7px; }
-@media (max-width:720px) {
-  header, footer, .controls { padding: 12px 14px; gap: 9px; }
-  h1 { font-size: 18px; }
-  dl, #views { width: 100%; justify-content: space-between; }
-  #views button { flex: 1; font-size: 14px; padding: 8px 0; }
-  dd { font-size: 15px; }
-}
-</style>
-</head>
-<body>
-<header>
-  <div class="title">
-    <svg viewBox="0 0 40 40" width="36" height="36" aria-hidden="true">
-      <path fill="#14777a" d="M2 14 19 23V39L2 30Z"/><path fill="#123f43" d="M38 14 21 23V39L38 30Z"/>
-      <path fill="#ef772d" d="M2 11 20 2 38 11 20 21Z"/>
-    </svg>
-    <h1>R3 篮球车 · 三维预览</h1>
+<div class="scene-card">
+  <div class="scene-bar">
+    <div class="scene-views" role="group" aria-label="切换三维视角">
+      <button>整场</button><button>车架近景</button><button>篮架</button><button>俯视</button><button>出手侧视</button>
+    </div>
+    <label class="scene-switch"><input type="checkbox" checked>理想轨迹</label>
   </div>
-  <dl>
-    <div><dt>场地内尺寸</dt><dd id="size"></dd></div>
-    <div><dt>篮圈高度</dt><dd id="rim"></dd></div>
-    <div><dt>车高示意</dt><dd id="height"></dd></div>
-  </dl>
-</header>
-<main>
-  <div class="controls">
-    <nav id="views" aria-label="切换视角">
-      <button>整场</button><button>车架近景</button><button>篮架</button><button>俯视</button>
-    </nav>
-    <span class="hint">拖动旋转 · 滚轮缩放 · 双击复位</span>
-  </div>
-  <div id="scene">
-    <canvas aria-label="可旋转的场地和三轮篮球车模型"></canvas>
-    <div id="marker" hidden>R3 车头<span id="arrow">➜</span></div>
-    <p id="failure" hidden>浏览器无法启动 WebGL。请检查图形加速，或用三维软件打开同目录的 R3-court.obj 和材质文件。</p>
-    <nav id="zoom" aria-label="缩放">
+  <div class="scene-stage">
+    <canvas aria-label="三轮机器人与篮球场，拖动旋转，滚轮缩放"></canvas>
+    <div class="scene-marker" hidden>R3 车头<span>➜</span></div>
+    <p class="scene-error" role="alert" hidden>浏览器无法启动 WebGL。请检查图形加速，或用三维软件打开导出的 R3-court.obj。</p>
+    <div class="scene-zoom" role="group" aria-label="三维缩放">
       <button aria-label="缩小" title="缩小">−</button>
-      <button aria-label="复位" title="复位">↺</button>
+      <button aria-label="复位视角" title="复位视角">↺</button>
       <button aria-label="放大" title="放大">+</button>
-    </nav>
+    </div>
+    <div class="scene-help">拖动旋转 · 滚轮缩放 · 双击复位</div>
   </div>
-</main>
-<footer>
-  <p><strong>预模型</strong>篮心距端线、篮板下沿、车架及发射参数均为示意，装车前须复测。</p>
-  <span>俯视时 X 向右，Y 向上，Z 离地。</span>
-</footer>
-<script id="model" type="application/json">__MODEL__</script>
-<script id="mesh" type="application/octet-stream">__MESH__</script>
-<script>
-"use strict";
-const $ = id => document.getElementById(id);
-const {field: f, pose: p, robot: r, attack} = JSON.parse($("model").textContent);
-$("size").textContent = f.length + " × " + f.width + " m";
-$("rim").textContent = f.rim_height.toFixed(2) + " m";
-$("height").textContent = r.height.toFixed(2) + " m";
-const canvas = document.querySelector("canvas");
-const gl = canvas.getContext("webgl", {antialias:true, alpha:true, depth:true});
-const rad = Math.PI / 180;
-const cos = Math.cos, sin = Math.sin;
-const dot = (a, b) => a.reduce((s, x, i) => s + x*b[i], 0);
-
-function init() {
-  const program = gl.createProgram();
-  function shader(kind, source) {
-    const obj = gl.createShader(kind);
-    gl.shaderSource(obj, source);
-    gl.compileShader(obj);
-    if (!gl.getShaderParameter(obj, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(obj));
-    gl.attachShader(program, obj);
-  }
-  shader(gl.VERTEX_SHADER, `
-    attribute vec3 position, normal;
-    attribute vec4 paint;
-    uniform vec3 center, right, up, eye;
-    uniform vec2 scale;
-    varying mediump vec3 rgb, world;
-    varying mediump float floorTag;
-    void main(){
-      vec3 q = position - center;
-      gl_Position = vec4(dot(q,right)*scale.x, dot(q,up)*scale.y, -dot(q,eye)/32.0, 1.0);
-      vec3 n = normalize(normal);
-      float diffuse = max(0.,dot(n,normalize(vec3(-.5,-.3,1.))));
-      float fill = max(0.,dot(n,eye));
-      rgb = paint.rgb * (.62 + .39*diffuse + .09*fill);
-      world = position;
-      floorTag = paint.a;
-    }`);
-  shader(gl.FRAGMENT_SHADER, `
-    precision mediump float;
-    varying mediump vec3 rgb, world;
-    varying mediump float floorTag;
-    uniform vec2 robot;
-    void main(){
-      vec3 color = rgb;
-      if (floorTag > 0.0) {
-        vec2 d = world.xy - robot;
-        color *= 1.0 - .26*exp(-4.0*dot(d,d));
-        color *= .989 + .011*sin(43.*world.y);
-      }
-      gl_FragColor = vec4(color,1.);
-    }`);
-  gl.linkProgram(program);
-  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
-  gl.useProgram(program);
-  gl.enable(gl.DEPTH_TEST);
-  const buffer = gl.createBuffer();
-  gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
-  const bytes = Uint8Array.from(atob($("mesh").textContent), c => c.charCodeAt(0));
-  gl.bufferData(gl.ARRAY_BUFFER,bytes,gl.STATIC_DRAW);
-  for (const [name,count,type,offset] of [["position",3,gl.FLOAT,0],["normal",3,gl.FLOAT,12],["paint",4,gl.UNSIGNED_BYTE,24]]) {
-    const id = gl.getAttribLocation(program,name);
-    gl.enableVertexAttribArray(id);
-    gl.vertexAttribPointer(id,count,type,type===gl.UNSIGNED_BYTE,28,offset);
-  }
-  const loc = name => gl.getUniformLocation(program,name);
-  gl.uniform2f(loc("robot"), p.x, p.y);
-  const uniforms = ["center","right","up","eye","scale"].map(loc);
-  const views = [
-    [[f.length/2, f.width/2, .66], -110, 37, f.length+4.3, f.width+2.6],
-    [[p.x, p.y, r.height/2], p.yaw_deg-53, 19, 2*r.envelope+.8, r.height+.82],
-    [[attack==="right" ? f.length-f.rim_offset : f.rim_offset, f.width/2, f.rim_height+.1],
-      attack==="right" ? -145 : -35, 23, f.board_width+1.75, f.board_height+1.8],
-    [[f.length/2, f.width/2, 0], -90, 90, f.length+2, f.width+1.5],
-  ];
-  let view = 0, yaw, pitch, zoom;
-  function draw() {
-    const w = canvas.clientWidth, h = canvas.clientHeight;
-    const dpr = Math.min(devicePixelRatio,2);
-    const width = Math.round(w*dpr), height = Math.round(h*dpr);
-    if (canvas.width !== width || canvas.height !== height) {
-      canvas.width = width;
-      canvas.height = height;
-    }
-    gl.viewport(0,0,width,height);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    const [center,,, spanX, spanY] = views[view];
-    const s = zoom*Math.min(w/spanX,h/spanY);
-    const a = yaw*rad, b = pitch*rad;
-    const right = [-sin(a),cos(a),0];
-    const up = [-cos(a)*sin(b),-sin(a)*sin(b),cos(b)];
-    const eye = [cos(a)*cos(b),sin(a)*cos(b),sin(b)];
-    [center,right,up,eye].forEach((v,i) => gl.uniform3fv(uniforms[i],v));
-    gl.uniform2f(uniforms[4],2*s/w,2*s/h);
-    gl.drawArrays(gl.TRIANGLES,0,bytes.length/28);
-
-    // 箭头和模型用同一套正交投影，转动视角后仍指向底盘的 +X。
-    const q = [p.x-center[0],p.y-center[1],r.height-center[2]];
-    const x = w/2+s*dot(q,right), y = h/2-s*dot(q,up)-12;
-    const forward = [cos(p.yaw_deg*rad),sin(p.yaw_deg*rad),0];
-    const mark = $("marker");
-    mark.hidden = view===2 || x<43 || x>w-43 || y<32 || y>h;
-    mark.style.left=x+"px";
-    mark.style.top=y+"px";
-    $("arrow").style.transform="rotate("+Math.atan2(-dot(forward,up),dot(forward,right))+"rad)";
-  }
-  function preset(index) {
-    view = index;
-    [,yaw,pitch] = views[index];
-    zoom = 1;
-    Array.from($("views").children).forEach((btn,i) => btn.setAttribute("aria-pressed",i===index));
-    draw();
-  }
-  function magnify(ratio) {
-    zoom = Math.max(.4,Math.min(8,zoom*ratio));
-    draw();
-  }
-  Array.from($("views").children).forEach((btn,i) => btn.onclick=()=>preset(i));
-  const [minus,reset,plus] = $("zoom").children;
-  minus.onclick = () => magnify(1/1.25);
-  plus.onclick = () => magnify(1.25);
-  reset.onclick = canvas.ondblclick = () => preset(view);
-  canvas.addEventListener("wheel", e => {
-    e.preventDefault();
-    magnify(Math.exp(-Math.sign(e.deltaY)*.13));
-  }, {passive:false});
-  let drag;
-  canvas.onpointerdown = e => {
-    canvas.setPointerCapture(e.pointerId);
-    drag = {id:e.pointerId, x:e.clientX, y:e.clientY, yaw, pitch};
-  };
-  canvas.onpointermove = e => {
-    if (!drag || drag.id!==e.pointerId) return;
-    yaw = drag.yaw-(e.clientX-drag.x)*.4;
-    pitch = Math.max(4,Math.min(90,drag.pitch+(e.clientY-drag.y)*.35));
-    draw();
-  };
-  canvas.onlostpointercapture = () => { drag=null; };
-  preset(0);
-  new ResizeObserver(draw).observe(canvas);
-}
-try {
-  if (!gl) throw Error("WebGL unavailable");
-  init();
-} catch (error) {
-  $("failure").hidden = false;
-  $("marker").hidden = true;
-  document.querySelectorAll("button").forEach(btn => btn.disabled = true);
-  console.error(error);
-}
-</script>
-</body>
-</html>
+  <dl class="scene-stats">
+    <div><dt>车心坐标 · m</dt><dd></dd></div>
+    <div><dt>车头方向</dt><dd></dd></div>
+    <div><dt>车高</dt><dd></dd></div>
+    <div><dt>出手高度</dt><dd></dd></div>
+    <div><dt>出手距筐</dt><dd></dd></div>
+    <div><dt>目标篮筐</dt><dd></dd></div>
+  </dl>
+</div>
+<div class="scene-note">
+  <span role="status"></span>
+  <span>支架、车架与机构细节为示意。俯视时 X 向右，Y 向上。</span>
+</div>

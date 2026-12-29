@@ -1,0 +1,63 @@
+#sceneView .scene-card {
+    background: white; border: 1px solid #dbe4e4; border-radius: 14px; overflow: hidden;
+}
+#sceneView .scene-bar, #sceneView .scene-note, #sceneView .scene-stats {
+    display: flex; justify-content: space-between; align-items: center;
+    flex-wrap: wrap; gap: 12px; padding: 14px 20px; margin: 0;
+}
+#sceneView .scene-views, #sceneView .scene-zoom {
+    display: flex; gap: 3px; padding: 4px; background: #edf3f3; border-radius: 11px;
+}
+#sceneView button {
+    padding: 7px 14px; background: transparent; color: #355759;
+    font-weight: 600; border-radius: 8px; border: 0;
+}
+#sceneView button:hover { background: #deebea; }
+#sceneView button[aria-pressed="true"] { color: white; background: #105e5c; }
+#sceneView .scene-switch {
+    display: inline-flex; align-items: center; gap: 6px; cursor: pointer; color: #355759;
+}
+#sceneView input { width: 16px; height: 16px; accent-color: #105e5c; }
+#sceneView .scene-stage {
+    position: relative; height: clamp(370px, calc(100dvh - 340px), 900px); overflow: hidden;
+    background: radial-gradient(#a3b8bc45 1px, transparent 1px) center/22px 22px,
+                radial-gradient(ellipse, #fff, #edf3f3);
+    border-block: 1px solid #e1eaea;
+}
+#sceneView canvas {
+    display: block; width: 100%; height: 100%; touch-action: none;
+    cursor: grab; filter: drop-shadow(0 14px 11px #26404628);
+}
+#sceneView canvas:active { cursor: grabbing; }
+#sceneView .scene-marker {
+    position: absolute; pointer-events: none; transform: translate(-50%, -100%);
+    padding: 5px 10px; background: #104b50; color: white; border-radius: 8px;
+    font-weight: 650; font-size: 13px; white-space: nowrap;
+}
+#sceneView .scene-marker::after {
+    content: ""; position: absolute; left: 50%; top: 100%; margin-left: -5px;
+    border: 5px solid transparent; border-top-color: #104b50;
+}
+#sceneView .scene-marker span {
+    color: #ffab62; display: inline-block; font-size: 18px; margin-left: 6px; line-height: 1;
+}
+#sceneView .scene-zoom {
+    position: absolute; right: 16px; bottom: 16px; background: white; box-shadow: 0 4px 14px #28414718;
+}
+#sceneView .scene-zoom button { font-size: 20px; width: 38px; height: 38px; padding: 0; }
+#sceneView .scene-help { position: absolute; bottom: 17px; left: 18px; pointer-events: none; }
+#sceneView .scene-error { position: absolute; top: 42%; padding: 0 12%; text-align: center; color: #9a4009; }
+#sceneView dt, #sceneView .scene-help, #sceneView .scene-note { font-size: 13px; color: #506a6e; }
+#sceneView dd { font-size: 17px; font-weight: 650; margin: 3px 0 0; font-variant-numeric: tabular-nums; }
+#sceneView .scene-note { padding-inline: 2px; }
+#sceneView [role="status"] { color: #126761; }
+#sceneView [role="status"].caution { color: #a8431d; }
+@media (max-width: 760px) {
+    #sceneView .scene-bar, #sceneView .scene-stats { padding: 10px; gap: 8px; }
+    #sceneView .scene-stats { display: grid; grid-template-columns: 1.5fr 1fr 1fr; }
+    #sceneView dd { font-size: 14px; }
+    #sceneView .scene-views { width: 100%; overflow-x: auto; }
+    #sceneView .scene-views button { flex: auto; font-size: 13px; padding: 7px 5px; white-space: nowrap; }
+    #sceneView .scene-help { display: none; }
+    #sceneView .scene-stage { height: clamp(300px, 46dvh, 500px); }
+}

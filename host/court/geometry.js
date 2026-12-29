@@ -7,6 +7,28 @@ const Court = (() => {
     const length = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
     const side = cfg => cfg.attack === "right" ? 1 : -1;
 
+    // 外部 JSON 只能提供尺寸和姿态。先检查完整模型，再替换正在编辑的数据。
+    function validModel(cfg, base) {
+        const inRange = (v, lo, hi) => Number.isFinite(v) && lo <= v && v <= hi;
+        const f = cfg?.field, r = cfg?.robot, p = cfg?.pose;
+        if (!f || !r || !p) return false;
+        // 这些尺寸在导出时写入固定顶点，改了它们需要重新生成工作台。
+        const fixed = ["length", "width", "fence", "fence_height", "line", "paint",
+                       "board_offset", "board_width", "board_height"];
+        return fixed.every(key => f[key] === base[key]) &&
+            cfg.units === "m, deg" && ["left","right"].includes(cfg.attack) &&
+            inRange(cfg.margin, 0, .5) && inRange(cfg.station_radius, .5, 8) &&
+            inRange(p.x, 0, 15) && inRange(p.y, 0, 8) && inRange(p.yaw_deg, -180, 180) &&
+            inRange(f.arc, 2.9, 3.3) &&
+            inRange(f.rim_offset, .83, 1.25) && inRange(f.rim_height, .5, 5) &&
+            inRange(f.rim_diameter, .45, .459) && inRange(f.ball_diameter, .239, .2451) &&
+            Number.isFinite(f.board_bottom) && f.board_bottom > 0 && f.board_bottom < f.rim_height &&
+            inRange(r.guard, .15, .4) && inRange(r.envelope, r.guard, .9) &&
+            inRange(r.height, .5, 2.4) && inRange(r.wheel_radius, .02, .2) && inRange(r.wheel_arm, .1, .4) &&
+            inRange(r.release_height, .2, 2.8) && inRange(r.release_forward, -.8, .8) &&
+            inRange(r.release_left, -.8, .8) && inRange(r.pitch_deg, 5, 85) && inRange(r.mount_deg, -180, 180);
+    }
+
     function basket(cfg) {
         const f = cfg.field;
         return {x: side(cfg) > 0 ? f.length - f.rim_offset : f.rim_offset, y: f.width / 2};
@@ -142,6 +164,6 @@ const Court = (() => {
         return null;
     }
 
-    return {rad, deg, length, side, basket, placement, stations, skills, flight, crossing, basketZones, route, lookup};
+    return {rad, deg, length, side, validModel, basket, placement, stations, skills, flight, crossing, basketZones, route, lookup};
 })();
 if (typeof module !== "undefined") module.exports = Court;

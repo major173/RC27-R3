@@ -103,6 +103,19 @@ class CourtTest(unittest.TestCase):
                 validate(self.cfg | {group: self.cfg[group] | {key: value}})
 
     @unittest.skipUnless(NODE, "安装 Node 后可检查网页几何计算")
+    def test_import_model(self):
+        script = """
+            const g = require('./geometry.js'), cfg = require('./model.json');
+            const bad = [{units:'mm'}, {pose:null}, {robot:{...cfg.robot, guard:'0.4'}},
+                         {field:{...cfg.field, arc:1}}, {field:{...cfg.field, line:.04}},
+                         {attack:'east'}, {margin:NaN}];
+            const valid = v => g.validModel({...cfg,...v},cfg.field);
+            console.log(JSON.stringify([valid({}),bad.some(valid)]));
+        """
+        result = subprocess.check_output([NODE, "-e", script], cwd=COURT, timeout=10)
+        self.assertEqual(json.loads(result), [True, False])
+
+    @unittest.skipUnless(NODE, "安装 Node 后可检查网页几何计算")
     def test_web_crossing(self):
         script = """
             const g = require('./geometry.js'), cfg = require('./model.json');

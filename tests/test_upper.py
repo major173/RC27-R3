@@ -18,8 +18,9 @@ from r3_link import UP, Telemetry
 from rc_mission.control import Controller
 from rc_mission.odometry import Odometry
 from rc_mission.ros_bridge import Bridge, read_velocity
-from rc_mission.web_server import State, replay_page, serve
-from upper import REPLAY, arguments
+from rc_mission.web_server import State, serve
+from rc_mission.workbench import REPLAY, load_model, page
+from upper import arguments, run
 
 BUILD = Path(__file__).resolve().parents[1] / "build/tests"
 CLOCK = 1_800_000_000_000_000_000
@@ -111,12 +112,11 @@ class UpperTest(unittest.TestCase):
         self.assertTrue(any(f["telemetry"]["ready"] == 255 for f in frames))
         self.assertEqual(link.last.gate_rpm, (750, 750))
         self.assertTrue(any(f["telemetry"]["phase"] == "RETURN" for f in frames))
-        html = replay_page(frames)
+        html = page(load_model(), frames)
         self.assertIn('id="frames"', html)
         self.assertNotIn('src="/app.js"', html)
         self.assertNotIn('href="/style.css"', html)
         REPLAY.write_text(json.dumps(frames, ensure_ascii=False, allow_nan=False), encoding="utf-8")
-        REPLAY.with_suffix(".html").write_text(html, encoding="utf-8")
 
     def test_read_only(self):
         link = Mock()
@@ -151,7 +151,7 @@ class UpperTest(unittest.TestCase):
 
     def test_offline_page_quotes_text(self):
         value = "</script><script>unexpected</script>"
-        self.assertNotIn(value, replay_page([{"reason": value}]))
+        self.assertNotIn(value, page(load_model(), [{"reason": value}]))
 
     def test_ros_velocity(self):
         msg = velocity_msg(CLOCK, 0.1, -0.2, 0.3)
@@ -161,6 +161,13 @@ class UpperTest(unittest.TestCase):
         msg.header.frame_id = "map"
         with self.assertRaises(ValueError):
             read_velocity(msg, CLOCK, 1)
+
+    def test_workbench_without_recording_never_binds_robot_link(self):
+        with patch("upper.load_recording", return_value=[]), patch("upper.serve") as serve_page, \
+                patch("upper.threading"), patch("upper.Link") as link:
+            run(arguments([]))
+            serve_page.assert_called_once()
+            link.assert_not_called()
 
     def test_web(self):
         state = State("monitor")
@@ -175,6 +182,11 @@ class UpperTest(unittest.TestCase):
                     with urlopen(url + path, timeout=3) as reply:
                         self.assertEqual(reply.status, 200)
                         body = reply.read()
+                        if path == "/":
+                            self.assertIn(b'data-source="monitor"', body)
+                            self.assertIn(b'id="sceneView"', body)
+                            self.assertIn(b'src="/app.js"', body)
+                            self.assertNotIn(b"<iframe", body)
                 self.assertEqual(json.loads(body)["telemetry"]["mode"], "AUTO")
                 for path in ("/api/replay", "/../upper.py"):
                     with self.assertRaises(HTTPError) as error:

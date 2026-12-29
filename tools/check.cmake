@@ -4,8 +4,11 @@ find_program(R3_PYTHON NAMES python3 python NAMES_PER_DIR
     HINTS "$ENV{VIRTUAL_ENV}/Scripts" "$ENV{VIRTUAL_ENV}/bin"
           "$ENV{USERPROFILE}/.cache/codex-runtimes/codex-primary-runtime/dependencies/python"
     REQUIRED)
-if(R3_COURT)
-    execute_process(COMMAND "${R3_PYTHON}" -B -X utf8 host/field.py
+if(R3_WORKBENCH)
+    if(R3_OPEN)
+        set(open_option --open)
+    endif()
+    execute_process(COMMAND "${R3_PYTHON}" -B -X utf8 host/field.py ${open_option}
         WORKING_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/.."
         COMMAND_ERROR_IS_FATAL ANY)
     return()
@@ -15,4 +18,4 @@ foreach(script IN ITEMS tests/check.py tests/check_arm.py)
         WORKING_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/.."
         COMMAND_ERROR_IS_FATAL ANY)
 endforeach()
-message(STATUS "R3 offline replay: ${CMAKE_CURRENT_LIST_DIR}/../build/tests/mission.html")
+message(STATUS "R3 workbench: ${CMAKE_CURRENT_LIST_DIR}/../build/court/index.html")

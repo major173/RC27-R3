@@ -1,33 +1,21 @@
-"""生成 R3 离线场地工具、三维模型、导航底图和试投记录表。"""
+"""生成 R3 工作台和随附的三维模型、导航底图与试投记录表。"""
 import argparse
 import csv
 import json
 import math
 from pathlib import Path
+import webbrowser
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from rc_mission.court import arc_stations, skills_route, validate
 from rc_mission.court_map import write_map
 from rc_mission.court_obj import write_obj
-from rc_mission.court_view import write_viewer
+from rc_mission.workbench import ASSETS, BUILD, SHOT_COLUMNS, load_model, load_recording, page
 
-ASSETS = Path(__file__).resolve().parent / "court"
-DEFAULT_OUT = ASSETS.parents[1] / "build/court"
-FILES = ("R3-court.html", "R3-3D.html", "R3-court.obj", "R3-court.mtl",
+DEFAULT_OUT = BUILD / "court"
+FILES = ("index.html", "R3-court.obj", "R3-court.mtl",
          "court.pgm", "court.yaml", "court-tall.pgm", "court-tall.yaml",
          "shot_points.csv", "skills_route.csv", "parameters.json")
-SHOT_COLUMNS = ["方位_deg", "车心X_m", "车心Y_m", "车头_deg", "出手X_m", "出手Y_m",
-                "出手距筐_m", "篮高_mm", "离线余量_m", "出手高度_m", "仰角_deg", "标定表_rpm",
-                "目标_rpm", "A实测_rpm", "B实测_rpm", "球速_m_s", "长短_cm", "左右_cm", "进球", "备注"]
-
-
-def write_playground(out: Path, model: str):
-    page = (ASSETS / "playground.html").read_text(encoding="utf-8")
-    for tag, filename in (("STYLE", "style.css"), ("GEOMETRY", "geometry.js"), ("APP", "app.js")):
-        page = page.replace(f"/*{tag}*/", (ASSETS / filename).read_text(encoding="utf-8"))
-    page = page.replace("SHOT_COLUMNS_JSON", json.dumps(SHOT_COLUMNS, ensure_ascii=False))
-    page = page.replace("MODEL_JSON", model.replace("<", r"\u003c"))
-    (out / "R3-court.html").write_text(page, encoding="utf-8")
 
 
 def write_points(out: Path, cfg: dict):
@@ -50,14 +38,21 @@ def write_points(out: Path, cfg: dict):
             rows.writerow(["S" if i in (0, len(route)-1) else i, round(x, 4), round(y, 4), last])
 
 
-def generate(cfg: dict, out: Path) -> Path:
+def write_workbench(cfg: dict, out: Path, frames: list | None = None, *, reuse_obj=False) -> Path:
+    html = page(cfg, frames if frames is not None else load_recording(), folder=out if reuse_obj else None)
+    out.mkdir(parents=True, exist_ok=True)
+    entry = out / "index.html"
+    entry.write_text(html, encoding="utf-8")
+    return entry
+
+
+def generate(cfg: dict, out: Path, frames: list | None = None) -> Path:
     validate(cfg)
     model = json.dumps(cfg, indent=2, ensure_ascii=False, allow_nan=False)
     write_map(out, cfg)
     write_points(out, cfg)
     write_obj(out, cfg)
-    write_viewer(out, cfg)
-    write_playground(out, model)
+    write_workbench(cfg, out, frames, reuse_obj=True)
     (out / "parameters.json").write_text(model + "\n", encoding="utf-8")
     archive = out / "R3-2025.zip"
     with ZipFile(archive, "w", compression=ZIP_DEFLATED) as package:
@@ -71,13 +66,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", type=Path, default=ASSETS / "model.json", help="模型参数，例如 model.local.json")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="生成目录，同名输出文件会被覆盖")
+    parser.add_argument("--open", action="store_true", help="只更新工作台并打开浏览器，不覆盖试投表和模型文件")
     args = parser.parse_args()
     try:
-        cfg = json.loads(args.model.read_text(encoding="utf-8-sig"))
+        cfg = load_model(args.model)
+        if args.open:
+            entry = write_workbench(cfg, args.out).resolve()
+            print(entry)
+            if not webbrowser.open(entry.as_uri()):
+                print("请用浏览器打开上面的文件。")
+            return
         archive = generate(cfg, args.out)
     except (OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
-        parser.error(f"无法生成场地，请检查配置和输出目录。{exc}")
-    for name in ("R3-court.html", "R3-3D.html", archive.name):
+        parser.error(f"无法生成工作台，请检查配置和输出目录。{exc}")
+    for name in ("index.html", archive.name):
         print((args.out / name).resolve())
 
 
