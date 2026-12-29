@@ -21,6 +21,7 @@ MAX_RPM = 2800
 MAX_RANGE_M = 30
 TELEMETRY_TIMEOUT_S = 0.1
 SEQUENCE_TIMEOUT_S = 0.15
+WHEELS_AND_IMU = 0x87  # online 位 0、1、2、7
 
 
 # v1 数值与下位机显式对齐，新增枚举不能改变已有编号。
