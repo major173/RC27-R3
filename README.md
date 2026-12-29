@@ -8,6 +8,8 @@
 
 ## 先在电脑上看车跑一轮
 
+想先看看车在场上怎么摆，运行 VS Code 任务 **R3 Court Model**。双击 `build/court/R3-court.html` 选三分点、量路线、试算球速。`R3-3D.html` 能转动视角看车架和篮筐。车体尺寸暂用示例，实测后按[场地和试投说明](host/court/README.md)替换。
+
 用 VS Code 运行 **R3 Offline Tests**，然后双击 `build/tests/mission.html`。点“导航”看三轮转速，点“投篮”看八项发射条件。逐帧往后走，能看到发射机构在 G1 换向，回到 G2 停稳。这是电脑模拟的动作，没接板子也能看。
 
 接车后运行 `python host/upper.py monitor`，打开 [本机监视页](http://127.0.0.1:8765/)。监视模式只收不发。要接 ROS 2、导航速度、操作员按键和篮筐观测，看[上位机说明](host/README.md)。上位机已有三轮短程里程计，场地定位、路径规划和识筐需要外部节点提供。

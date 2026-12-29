@@ -4,6 +4,8 @@
 
 ## 不接车先跑一次
 
+选场地坐标、算出手距离或做导航底图，运行 `python host/field.py`，打开 `build/court/R3-court.html`。默认选国赛 2.43 m，调现有训练筐时切到 2.40 m。[场地和试投说明](court/README.md)里有换尺寸、导出地图和填写标定表的步骤。
+
 在 VS Code 运行 **R3 Offline Tests**，或者在仓库根目录运行下面这行。需要 Python 3.10 以上和本机的 C++23 编译器，找不到编译器时看[测试说明](../docs/validation.md)。
 
 ```powershell
@@ -96,6 +98,7 @@ target_pub.publish(msg)
 
 ## 想改哪一层
 
+- [field.py](field.py) 生成场地文件。[court.py](rc_mission/court.py) 算投篮点、出手偏移和地图坐标。修改这里不会改变实车控制。
 - [upper.py](upper.py) 选运行方式，管理网口和网页的生命周期。
 - [ros_bridge.py](rc_mission/ros_bridge.py) 接话题，每 10 ms 收反馈、问任务要命令，再交给 [r3_link.py](r3_link.py) 打包。
 - [control.py](rc_mission/control.py) 核对会话、按键、帧号和超时。[mission.py](mission.py) 决定下一步该做什么。

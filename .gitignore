@@ -11,5 +11,6 @@ CLAUDE.md
 __pycache__/
 *.pyc
 host/shots.local.json
+host/court/model.local.json
 *.jdebug.user.*
 *.log

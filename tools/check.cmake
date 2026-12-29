@@ -4,6 +4,12 @@ find_program(R3_PYTHON NAMES python3 python NAMES_PER_DIR
     HINTS "$ENV{VIRTUAL_ENV}/Scripts" "$ENV{VIRTUAL_ENV}/bin"
           "$ENV{USERPROFILE}/.cache/codex-runtimes/codex-primary-runtime/dependencies/python"
     REQUIRED)
+if(R3_COURT)
+    execute_process(COMMAND "${R3_PYTHON}" -B -X utf8 host/field.py
+        WORKING_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/.."
+        COMMAND_ERROR_IS_FATAL ANY)
+    return()
+endif()
 foreach(script IN ITEMS tests/check.py tests/check_arm.py)
     execute_process(COMMAND "${R3_PYTHON}" -B -X utf8 "${script}"
         WORKING_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/.."

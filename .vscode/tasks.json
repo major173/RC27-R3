@@ -2,6 +2,14 @@
     "version": "2.0.0",
     "tasks": [
         {
+            "label": "R3 Court Model",
+            "type": "process",
+            "command": "cmake",
+            "args": ["-DR3_COURT=ON", "-P", "tools/check.cmake"],
+            "options": { "cwd": "${workspaceFolder}" },
+            "problemMatcher": []
+        },
+        {
             "type": "process",
             "command": "cmake",
             "options": {

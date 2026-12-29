@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>R3 篮球车 · 场地与试投</title>
+<link rel="icon" href="data:,">
+<style>/*STYLE*/</style>
+</head>
+<body>
+<header><div class="wrap top">
+  <svg width="38" height="38" viewBox="0 0 40 40" aria-hidden="true">
+    <circle cx="20" cy="20" r="19" fill="#ed5927"/>
+    <path fill="none" stroke="white" stroke-width="1.7" transform="rotate(-32 20 20)" d="M1 20H39M20 1V39M6 7Q22 20 6 33M34 7Q18 20 34 33"/>
+  </svg>
+  <h1>R3 篮球车 <small>场地与试投</small></h1>
+  <span class="tag">离线预演 · 不发指令</span>
+  <button id="reset">重置</button><button id="save" class="primary">保存模型</button>
+</div></header>
+<main class="wrap">
+  <div class="bar">
+    <nav aria-label="用途">
+      <button data-tab="shoot" aria-pressed="true">投篮选点</button>
+      <button data-tab="route">导航测距</button>
+      <button data-tab="skills">技能赛运球</button>
+    </nav>
+    <label>篮高 <select id="hoop"><option value="2.43">国赛 2.43 m</option><option value="2.4">训练 2.40 m</option><option value="3.05">高筐 3.05 m</option></select></label>
+    <label>进攻 <select id="attack"><option value="right">蓝队 → 右筐</option><option value="left">红队 ← 左筐</option></select></label>
+  </div>
+  <div class="layout">
+    <div>
+      <section class="sheet">
+        <div class="mapHead"><b id="mapTitle">飞身上篮 · 15 × 8 m</b><span id="hint"></span></div>
+        <svg id="pitch" viewBox="-55 -48 1610 900" role="img" aria-label="俯视场地图，点击放置 R3，左下角为坐标原点"></svg>
+        <div class="legend"><span><i></i>护身</span><span><i class="halo"></i>整机包络</span><span id="lineKey"><i class="line"></i>三分候选边界</span><span id="mapNote">每格 1 m · 原点在左下内角</span></div>
+      </section>
+      <section class="pose">
+        <label>车心 X · m<input id="x" type="number" min="0" max="15" step="0.01"></label>
+        <label>车心 Y · m<input id="y" type="number" min="0" max="8" step="0.01"></label>
+        <label>车头 · °<input id="yaw" type="number" min="-180" max="180" step="0.1"></label>
+        <label class="toggle"><input id="lock" type="checkbox" checked>自动对筐</label>
+        <button id="align">对筐一次</button>
+      </section>
+      <section class="sheet" id="sideView">
+        <h2>理想轨迹 <small>侧视示意 · 忽略空气阻力与旋转</small></h2>
+        <svg id="curve" role="img" aria-label="出手到筐心的理想抛物线" viewBox="0 0 780 220"></svg>
+        <div class="numbers" id="ballistics"></div>
+        <p id="arcNote"></p>
+        <div class="div"></div>
+        <label>试算出手球速 · m/s <input type="number" min="0.01" max="50" step="any" id="speed" placeholder="默认用理想值"></label>
+        <p id="landing" role="status"></p>
+      </section>
+    </div>
+    <aside>
+      <section class="sheet" id="shot">
+        <div id="verdict" role="status"></div>
+        <div class="numbers" id="gaps"></div>
+        <div class="div"></div>
+        <h2>出手点到筐心 <small>水平距离</small></h2>
+        <div class="readout" id="range"></div>
+        <p id="distanceNote"></p>
+        <h3>沿三分弧试投</h3>
+        <label>车心距筐 · m <input type="number" min="0.5" max="8" step="0.05" id="stationRadius"></label>
+        <div id="stations" class="flex"></div>
+        <p>改半径后点选方位。只列出余量足够的练习点。技能赛的投篮标记要到现场确认。</p>
+        <div class="flex"><button id="exportShots">导出试投点 CSV</button><button id="tableBtn">选实测投篮表</button></div>
+        <input hidden type="file" id="table" accept=".json">
+        <p id="rpm"></p>
+      </section>
+      <section class="sheet" id="planner" hidden>
+        <h2 id="routeTitle">分段测距</h2>
+        <label class="toggle"><input type="checkbox" id="tall" checked>避开篮架下方 · 高车地图</label>
+        <div id="pathOps">
+          <div class="flex"><button id="addPath" aria-pressed="true">加途经点</button><button id="addBlock">放障碍车</button></div>
+          <div class="flex"><button id="addPose">把当前车心加入路线</button></div>
+          <div class="flex"><button id="undo">撤销一步</button><button id="clear">清空路线</button></div>
+          <p>可以直接点地图，也可以在图下填车心坐标后加入路线。红色圆代表假设半径 0.40 m 的静止障碍。红线表示这一段的间隙不足。</p>
+        </div>
+        <div class="numbers" id="totals"></div>
+        <p id="pathNote"></p>
+        <div id="segments"></div><button id="exportPath">导出路径 CSV</button>
+        <p id="routeRules"></p>
+      </section>
+      <section class="sheet">
+        <h2>车体与投篮参数 <small>示例 · 待实测</small></h2>
+        <div class="params" id="params"></div>
+        <details><summary>护身、整机与场地偏差</summary>
+          <div class="params" id="extra"></div>
+          <p>护身和整机以车心同心圆近似。篮心距端线暂估，弧心暂跟随篮心。保存模型后用生成脚本重建三维和栅格文件。</p>
+        </details>
+        <p>正向为车头前方、车身左侧、逆时针。出手点指球脱手时的球心，须实测。切换篮高不改变场地线型。</p>
+      </section>
+    </aside>
+  </div>
+  <footer>
+    <b>判定范围</b>　静态几何预筛。国赛三分要求投篮前、中、后护身都在三分区，不能压白线。出手时整车在进攻区。进入前场前的运球、计时、是否进球和动态障碍单独确认。
+    <div><a href="https://robocon.org.cn/sys-nd/29.html">中国竞技赛 V4</a>
+    <a href="https://www.robocon.org.cn/sys-nd/26.html">技能挑战 V3</a>
+    <a href="https://aburobocon2025.mnb.mn/uploads/file/Appendix-2.pdf">ABU 俯视图</a>
+    <a href="https://aburobocon2025.mnb.mn/uploads/file/Appendix-3.pdf">ABU 侧视图</a></div>
+  </footer>
+</main>
+<script type="application/json" id="model">MODEL_JSON</script>
+<script type="application/json" id="columns">SHOT_COLUMNS_JSON</script>
+<script>/*GEOMETRY*/</script>
+<script>/*APP*/</script>
+</body>
+</html>
